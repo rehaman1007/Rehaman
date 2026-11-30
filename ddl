@@ -5,8 +5,6 @@ import java.util.Map;
 import org.springframework.core.io.Resource;
 import com.fincore.CommunicationService.dto.EmailResponse;
 
-import com.fincore.CommunicationService.dto.EmailResponse;
-
 public interface EmailService {
 
     /**
@@ -24,8 +22,14 @@ public interface EmailService {
      * Optimizes 500 emails into a single Vendor API HTTP call.
      */
     EmailResponse sendBulkEmail(String templateId, List<String> bccEmails, Map<String, Object> templateData, Resource attachment);
-}
 
+    /**
+     * Custom mail dispatch supporting dynamic subject, optional CC recipients,
+     * and multiple validated attachments.
+     */
+    EmailResponse sendCustomEmail(String templateId, String toEmail, List<String> ccEmails,
+                                  Map<String, Object> templateData, List<Resource> attachments);
+}
 
 package com.fincore.CommunicationService.service;
 
@@ -45,6 +49,7 @@ import org.springframework.core.io.Resource;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+
 /**
  * <p><b> Business Logic Layer for Email Dispatch.</b></p>
  * <p>Handles the functionality for sending emails through a primary provider,
@@ -76,6 +81,10 @@ public class EmailServiceImpl implements EmailService {
 
     private static final String FUNCTIONALITY_EMAIL = "EMAIL";
 
+    //===========================================================================================
+    //                             Existing Email Dispatch Methods
+    //===========================================================================================
+
     @Override
     @Retry(name = "bankApiRetry", fallbackMethod = "handleTotalApiFailure")
     @CircuitBreaker(name = "bankApiCircuit", fallbackMethod = "handleTotalApiFailure")
@@ -98,17 +107,63 @@ public class EmailServiceImpl implements EmailService {
     }
 
     /**
-     * Private core execution logic.
+     * Private core execution logic (unchanged for existing flows).
      */
     private EmailResponse executeEmailDispatch(String templateId, String toEmail, List<String> bccEmails,
-                                               Map<String, Object> templateData, List<Resource> attachments,
-                                               List<String> ccEmails) {
+                                               Map<String, Object> templateData, Resource attachment) {
         log.debug("Initiating Email Dispatch Pipeline for Template ID: {}", templateId);
 
         String emailBody = templateService.renderTemplate(templateId, "EMAIL", "EN", templateData);
         String subject = templateService.getTemplateSubject(templateId, "EMAIL", "EN");
+        FincoreSettings config = configProvider.getConfig(FUNCTIONALITY_EMAIL, environment);
 
-        // Override subject when supplied by custom mail composer
+        Map<String, Object> emailRequestBody = new HashMap<>();
+        emailRequestBody.put("url", config.getUrl());
+        emailRequestBody.put("api_key", config.getApiKey());
+        emailRequestBody.put("senderId", config.getSenderId());
+        emailRequestBody.put("subject", subject);
+        emailRequestBody.put("emailBody", emailBody);
+
+        if (toEmail != null) emailRequestBody.put("toEmail", toEmail);
+        if (bccEmails != null) emailRequestBody.put("bccEmails", bccEmails);
+
+        int responseCode = emailGatewayClient.sendEmail(emailRequestBody, attachment);
+
+        EmailResponse responseDto = new EmailResponse();
+        responseDto.setStatus(responseCode);
+
+        if (responseCode >= 200 && responseCode < 300) {
+            responseDto.setMessage("Email Sent Successfully");
+        } else {
+            responseDto.setMessage("Email Sending Failed");
+            throw new VendorDeliveryException("Email Provider rejected request. HTTP " + responseCode, null);
+        }
+        return responseDto;
+    }
+
+    //===========================================================================================
+    //                             Custom Mail Dispatch Methods (New)
+    //===========================================================================================
+
+    @Override
+    @Retry(name = "bankApiRetry", fallbackMethod = "handleCustomMailApiFailure")
+    @CircuitBreaker(name = "bankApiCircuit", fallbackMethod = "handleCustomMailApiFailure")
+    public EmailResponse sendCustomEmail(String templateId, String toEmail, List<String> ccEmails,
+                                         Map<String, Object> templateData, List<Resource> attachments) {
+        return executeCustomEmailDispatch(templateId, toEmail, ccEmails, templateData, attachments);
+    }
+
+    /**
+     * Dedicated execution pipeline for custom emails with dynamic subject,
+     * optional CC list, and multiple attachments.
+     */
+    private EmailResponse executeCustomEmailDispatch(String templateId, String toEmail, List<String> ccEmails,
+                                                     Map<String, Object> templateData, List<Resource> attachments) {
+        log.debug("Initiating Custom Email Dispatch Pipeline for Template ID: {} | To: {}", templateId, maskEmail(toEmail));
+
+        String emailBody = templateService.renderTemplate(templateId, "EMAIL", "EN", templateData);
+        String subject = templateService.getTemplateSubject(templateId, "EMAIL", "EN");
+
         if (templateData != null && templateData.get("mailSubject") != null) {
             String customSubject = templateData.get("mailSubject").toString().trim();
             if (!customSubject.isEmpty()) {
@@ -127,9 +182,8 @@ public class EmailServiceImpl implements EmailService {
 
         if (toEmail != null) emailRequestBody.put("toEmail", toEmail);
         if (ccEmails != null && !ccEmails.isEmpty()) emailRequestBody.put("ccEmails", ccEmails);
-        if (bccEmails != null) emailRequestBody.put("bccEmails", bccEmails);
 
-        int responseCode = emailGatewayClient.sendEmail(emailRequestBody, attachment);
+        int responseCode = emailGatewayClient.sendEmail(emailRequestBody, attachments);
 
         EmailResponse responseDto = new EmailResponse();
         responseDto.setStatus(responseCode);
@@ -159,6 +213,11 @@ public class EmailServiceImpl implements EmailService {
         return processFallback("BULK_ARRAY", ex);
     }
 
+    public EmailResponse handleCustomMailApiFailure(String templateId, String toEmail, List<String> ccEmails,
+                                                    Map<String, Object> templateData, List<Resource> attachments, Throwable ex) {
+        return processFallback(maskEmail(toEmail), ex);
+    }
+
     private EmailResponse processFallback(String identifier, Throwable ex) {
         log.error("CRITICAL: Bank Email API unreachable for {}. Error: {}", identifier, ex.getMessage());
         if (ex instanceof TemplateNotFoundException || ex instanceof TemplateProcessingException) {
@@ -172,19 +231,12 @@ public class EmailServiceImpl implements EmailService {
      * @param email Recipients email
      * @return Masked email
      */
-	private String maskEmail(String email) {
-		if (email == null || !email.contains("@"))
-			return email;
-		String[] p = email.split("@");
-		return (p[0].length() <= 2 ? "**" : p[0].charAt(0) + "***" + p[0].charAt(p[0].length() - 1)) + "@" + p[1];
-	}
-
-
-    @Override
-    @Retry(name = "bankApiRetry", fallbackMethod = "handleTotalApiFailure")
-    @CircuitBreaker(name = "bankApiCircuit", fallbackMethod = "handleTotalApiFailure")
-    public EmailResponse sendCustomEmail(String templateId, String toEmail, List<String> ccEmails,
-                                         Map<String, Object> templateData, List<Resource> attachments) {
-        return executeEmailDispatch(templateId, toEmail, ccEmails, null, templateData, attachments);
+    private String maskEmail(String email) {
+        if (email == null || !email.contains("@"))
+            return email;
+        String[] p = email.split("@");
+        return (p[0].length() <= 2 ? "**" : p[0].charAt(0) + "***" + p[0].charAt(p[0].length() - 1)) + "@" + p[1];
     }
 }
+
+
