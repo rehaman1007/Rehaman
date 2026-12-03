@@ -99,27 +99,27 @@
                 </tr>
               </table>
 
-              <!-- MAIL CARD -->
+              <!-- CLEAN MAIL CARD -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td align="center" style="padding: 0 26px 28px 26px">
+                  <td align="center" style="padding: 0 26px 14px 26px">
                     <table
                       width="100%"
                       cellpadding="0"
                       cellspacing="0"
                       border="0"
                       style="
-                        background: rgba(255, 255, 255, 0.38);
+                        background: rgba(255, 255, 255, 0.42);
                         backdrop-filter: blur(20px);
                         -webkit-backdrop-filter: blur(20px);
-                        border: 1px solid rgba(255, 255, 255, 0.48);
+                        border: 1px solid rgba(255, 255, 255, 0.5);
                         border-radius: 24px;
                         overflow: hidden;
                         box-shadow: 0 8px 32px rgba(31, 38, 135, 0.16);
                       "
                     >
                       <tr>
-                        <td align="left" style="padding: 32px 38px 22px 38px; font-size: 16px; line-height: 25px; color: #111111; font-family: &quot;Times New Roman&quot;, Times, serif;">
+                        <td align="left" style="padding: 32px 38px 26px 38px; font-size: 16px; line-height: 25px; color: #111111; font-family: &quot;Times New Roman&quot;, Times, serif;">
                           <!-- GREETING -->
                           <div style="font-size: 19px; font-weight: bold; margin-bottom: 16px;">
                             Dear ${(recipientName!"User")?html},
@@ -131,39 +131,43 @@
                           </div>
 
                           <!-- COMPACT DEFAULT SIGNATURE -->
-                          <div style="margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(124, 58, 237, 0.16); font-size: 13px; line-height: 18px; color: #2b2b2b;">
+                          <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid rgba(124, 58, 237, 0.16); font-size: 13px; line-height: 18px; color: #2b2b2b;">
                             <div>Warm regards,</div>
                             <div style="margin-top: 3px;">
                               <strong style="color: #3b0764; font-size: 13.5px;">FinCore System</strong>
                               <span style="font-size: 12px; color: #555555;"> | State Bank of India</span>
                             </div>
                           </div>
-
-                          <!-- COMPACT SYSTEM GENERATED NOTICE -->
-                          <div
-                            style="
-                              margin-top: 12px;
-                              padding: 8px 12px;
-                              background: rgba(255, 255, 255, 0.5);
-                              border-left: 3px solid #7c3aed;
-                              border-radius: 6px;
-                              font-size: 11.5px;
-                              line-height: 16px;
-                              color: #524366;
-                            "
-                          >
-                            <strong>Note:</strong> This is a system-generated email from
-                            <strong>FinCore</strong>. Please <strong>do not reply</strong> to
-                            this message. For assistance, contact the FinCore Support Desk.
-                          </div>
-
-                          <!-- COMPACT COPYRIGHT -->
-                          <div style="margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(0, 0, 0, 0.07); color: #666666; font-size: 11px; text-align: center;">
-                            © 2026 State Bank of India. All rights reserved.
-                          </div>
                         </td>
                       </tr>
                     </table>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- OUTSIDE FOOTER: SYSTEM NOTICE & COPYRIGHT -->
+              <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="center" style="padding: 0 28px 22px 28px; font-family: &quot;Times New Roman&quot;, Times, serif;">
+                    <div
+                      style="
+                        padding: 7px 14px;
+                        background: rgba(255, 255, 255, 0.34);
+                        border: 1px solid rgba(255, 255, 255, 0.42);
+                        border-radius: 10px;
+                        font-size: 11.5px;
+                        line-height: 16px;
+                        color: #2b144d;
+                        text-align: center;
+                      "
+                    >
+                      <strong>Note:</strong> This is a system-generated email from
+                      <strong>FinCore</strong>. Please <strong>do not reply</strong> to
+                      this message. For assistance, contact the FinCore Support Desk.
+                    </div>
+                    <div style="margin-top: 9px; font-size: 11px; line-height: 15px; color: #2b144d; opacity: 0.88; text-align: center;">
+                      © 2026 State Bank of India. All rights reserved.
+                    </div>
                   </td>
                 </tr>
               </table>
@@ -176,15 +180,14 @@
 </html>
 
 
-
-
-
 const buildPreviewHtml = ({ greeting, subject, body }) => {
   const safeGreeting = escapeHtml(greeting || "User");
   const safeSubject = escapeHtml(subject || "FinCore Notification");
   const safeBody = escapeHtml(
     body || "Your email body will appear here...",
-  ).replace(/\r\n/g, "<br/>").replace(/\n/g, "<br/>");
+  )
+    .replace(/\r\n/g, "<br/>")
+    .replace(/\n/g, "<br/>");
 
   return `<!doctype html>
 <html lang="en">
@@ -287,27 +290,27 @@ const buildPreviewHtml = ({ greeting, subject, body }) => {
                 </tr>
               </table>
 
-              <!-- MAIL CARD -->
+              <!-- CLEAN MAIL CARD -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td align="center" style="padding: 0 26px 28px 26px">
+                  <td align="center" style="padding: 0 26px 14px 26px">
                     <table
                       width="100%"
                       cellpadding="0"
                       cellspacing="0"
                       border="0"
                       style="
-                        background: rgba(255, 255, 255, 0.38);
+                        background: rgba(255, 255, 255, 0.42);
                         backdrop-filter: blur(20px);
                         -webkit-backdrop-filter: blur(20px);
-                        border: 1px solid rgba(255, 255, 255, 0.48);
+                        border: 1px solid rgba(255, 255, 255, 0.5);
                         border-radius: 24px;
                         overflow: hidden;
                         box-shadow: 0 8px 32px rgba(31, 38, 135, 0.16);
                       "
                     >
                       <tr>
-                        <td align="left" style="padding: 32px 38px 22px 38px; font-size: 16px; line-height: 25px; color: #111111; font-family: &quot;Times New Roman&quot;, Times, serif;">
+                        <td align="left" style="padding: 32px 38px 26px 38px; font-size: 16px; line-height: 25px; color: #111111; font-family: &quot;Times New Roman&quot;, Times, serif;">
                           <!-- GREETING -->
                           <div style="font-size: 19px; font-weight: bold; margin-bottom: 16px;">
                             Dear ${safeGreeting},
@@ -319,39 +322,43 @@ const buildPreviewHtml = ({ greeting, subject, body }) => {
                           </div>
 
                           <!-- COMPACT DEFAULT SIGNATURE -->
-                          <div style="margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(124, 58, 237, 0.16); font-size: 13px; line-height: 18px; color: #2b2b2b;">
+                          <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid rgba(124, 58, 237, 0.16); font-size: 13px; line-height: 18px; color: #2b2b2b;">
                             <div>Warm regards,</div>
                             <div style="margin-top: 3px;">
                               <strong style="color: #3b0764; font-size: 13.5px;">FinCore System</strong>
                               <span style="font-size: 12px; color: #555555;"> | State Bank of India</span>
                             </div>
                           </div>
-
-                          <!-- COMPACT SYSTEM GENERATED NOTICE -->
-                          <div
-                            style="
-                              margin-top: 12px;
-                              padding: 8px 12px;
-                              background: rgba(255, 255, 255, 0.5);
-                              border-left: 3px solid #7c3aed;
-                              border-radius: 6px;
-                              font-size: 11.5px;
-                              line-height: 16px;
-                              color: #524366;
-                            "
-                          >
-                            <strong>Note:</strong> This is a system-generated email from
-                            <strong>FinCore</strong>. Please <strong>do not reply</strong> to
-                            this message. For assistance, contact the FinCore Support Desk.
-                          </div>
-
-                          <!-- COMPACT COPYRIGHT -->
-                          <div style="margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(0, 0, 0, 0.07); color: #666666; font-size: 11px; text-align: center;">
-                            © 2026 State Bank of India. All rights reserved.
-                          </div>
                         </td>
                       </tr>
                     </table>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- OUTSIDE FOOTER: SYSTEM NOTICE & COPYRIGHT -->
+              <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="center" style="padding: 0 28px 22px 28px; font-family: &quot;Times New Roman&quot;, Times, serif;">
+                    <div
+                      style="
+                        padding: 7px 14px;
+                        background: rgba(255, 255, 255, 0.34);
+                        border: 1px solid rgba(255, 255, 255, 0.42);
+                        border-radius: 10px;
+                        font-size: 11.5px;
+                        line-height: 16px;
+                        color: #2b144d;
+                        text-align: center;
+                      "
+                    >
+                      <strong>Note:</strong> This is a system-generated email from
+                      <strong>FinCore</strong>. Please <strong>do not reply</strong> to
+                      this message. For assistance, contact the FinCore Support Desk.
+                    </div>
+                    <div style="margin-top: 9px; font-size: 11px; line-height: 15px; color: #2b144d; opacity: 0.88; text-align: center;">
+                      © 2026 State Bank of India. All rights reserved.
+                    </div>
                   </td>
                 </tr>
               </table>
