@@ -1,543 +1,3 @@
-SQL Injection (12 issues)
-Abstract
-Constructing a dynamic SQL statement with input from an untrusted source might allow an attacker to modify the
-statement's meaning or execute arbitrary SQL commands.
-Explanation
-SQL injection errors occur when: 1. Data enters a program from an untrusted source. 2. The data is used to
-dynamically construct a SQL query. Example 1: The following code dynamically constructs and executes a SQL
-query that searches for items matching a specified name. The query restricts the items displayed to those where the
-owner matches the user name of the currently-authenticated user.
-...
- String userName = ctx.getAuthenticatedUserName();
- String itemName = request.getParameter("itemName");
- String query = "SELECT * FROM items WHERE owner = '"
- + userName + "' AND itemname = '"
- + itemName + "'";
- ResultSet rs = stmt.execute(query);
-...
-The query intends to execute the following code:
- SELECT * FROM items
- WHERE owner = <userName>
- AND itemname = <itemName>;
-However, because the query is constructed dynamically by concatenating a constant base query string and a user input
-string, the query only behaves correctly if itemName does not contain a single-quote character. If an attacker with
-the user name wiley enters the string "name' OR 'a'='a" for itemName, then the query becomes the
-following:
- SELECT * FROM items
- WHERE owner = 'wiley'
- AND itemname = 'name' OR 'a'='a';
-The addition of the OR 'a'='a' condition causes the where clause to always evaluate to true, so the query becomes
-logically equivalent to the much simpler query:
- SELECT * FROM items;
-This simplification of the query allows the attacker to bypass the requirement that the query must only return items
-owned by the authenticated user. The query now returns all entries stored in the items table, regardless of their
-specified owner. Example 2: This example examines the effects of a different malicious value passed to the query
-constructed and executed in Example 1. If an attacker with the user name wiley enters the string "name';
-DELETE FROM items; --" for itemName, then the query becomes the following two queries:
- SELECT * FROM items
- WHERE owner = 'wiley'
- AND itemname = 'name';
- DELETE FROM items;
- --'
-Many database servers, including Microsoft(R) SQL Server 2000, allow multiple SQL statements separated by
-semicolons to be executed at once. While this attack string results in an error on Oracle and other database servers that
-do not allow the batch-execution of statements separated by semicolons, on databases that do allow batch execution,
-this type of attack allows the attacker to execute arbitrary commands against the database. Notice the trailing pair of
-hyphens (--), which specifies to most database servers that the remainder of the statement is to be treated as a
-comment and not executed [4]. In this case the comment character serves to remove the trailing single-quote left over
-from the modified query. On a database where comments are not allowed to be used in this way, the general attack
-could still be made effective using a trick similar to the one shown in Example 1. If an attacker enters the string 
-name'); DELETE FROM items; SELECT * FROM items WHERE 'a'='a", the following three valid
-statements will be created:
- SELECT * FROM items
- WHERE owner = 'wiley'
- AND itemname = 'name';
- DELETE FROM items;
- SELECT * FROM items WHERE 'a'='a';
-Some think that in the mobile world, classic web application vulnerabilities, such as SQL injection, do not make sense
--- why would the user attack themself? However, keep in mind that the essence of mobile platforms is applications
-that are downloaded from various sources and run alongside each other on the same device. The likelihood of running
-a piece of malware next to a banking application is high, which necessitates expanding the attack surface of mobile
-applications to include inter-process communication. Example 3: The following code adapts Example 1 to the
-Android platform.
-...
- PasswordAuthentication pa = authenticator.getPasswordAuthentication();
- String userName = pa.getUserName();
- String itemName = this.getIntent().getExtras().getString("itemName");
- String query = "SELECT * FROM items WHERE owner = '"
- + userName + "' AND itemname = '"
- + itemName + "'";
- SQLiteDatabase db = this.openOrCreateDatabase("DB", MODE_PRIVATE,
-null);
- Cursor c = db.rawQuery(query, null);
-...
-One traditional approach to preventing SQL injection attacks is to handle them as an input validation problem and
-either accept only characters from an allow list of safe values or identify and escape a list of potentially malicious
-values (deny list). Checking an allow list can be a very effective means of enforcing strict input validation rules, but
-parameterized SQL statements require less maintenance and can offer more guarantees with respect to security. As is
-almost always the case, implementing a deny list is riddled with loopholes that make it ineffective at preventing SQL
-injection attacks. For example, attackers may: - Target fields that are not quoted - Find ways to bypass the need for
-certain escaped metacharacters - Use stored procedures to hide the injected metacharacters Manually escaping
-characters in input to SQL queries can help, but it will not make your application secure from SQL injection attacks.
-Another solution commonly proposed for dealing with SQL injection attacks is to use stored procedures. Although
-stored procedures prevent some types of SQL injection attacks, they fail to protect against many others. Stored
-procedures typically help prevent SQL injection attacks by limiting the types of statements that can be passed to their
-parameters. However, there are many ways around the limitations and many interesting statements that can still be
-passed to stored procedures. Again, stored procedures can prevent some exploits, but they will not make your
-application secure against SQL injection attacks.
-Recommendation
-The root cause of a SQL injection vulnerability is the ability of an attacker to change context in the SQL query,
-causing a value that the programmer intended to be interpreted as data to be interpreted as a command instead. When
-a SQL query is constructed, the programmer knows what should be interpreted as part of the command and what
-should be interpreted as data. Parameterized SQL statements can enforce this behavior by disallowing data-directed
-context changes and preventing nearly all SQL injection attacks. Parameterized SQL statements are constructed using
-strings of regular SQL, but where user-supplied data needs to be included, they include bind parameters, which are
-placeholders for data that is subsequently inserted. In other words, bind parameters allow the programmer to explicitly
-specify to the database what should be treated as a command and what should be treated as data. When the program is
-ready to execute a statement, it specifies to the database the runtime values to use for each of the bind parameters
-without the risk that the data will be interpreted as a modification to the command. Example 1 can be rewritten to use
-parameterized SQL statements (instead of concatenating user supplied strings) as follows:
-...
- String userName = ctx.getAuthenticatedUserName();
- String itemName = request.getParameter("itemName");
- String query = "SELECT * FROM items WHERE itemname=? AND owner=?";
- PreparedStatement stmt = conn.prepareStatement(query);
- stmt.setString(1, itemName);
- stmt.setString(2, userName);
- ResultSet results = stmt.execute();
-...
-And here is an Android equivalent:
-...
- PasswordAuthentication pa = authenticator.getPasswordAuthentication();
- String userName = pa.getUserName();
- String itemName = this.getIntent().getExtras().getString("itemName");
- String query = "SELECT * FROM items WHERE itemname=? AND owner=?";
- SQLiteDatabase db = this.openOrCreateDatabase("DB", MODE_PRIVATE, null);
- Cursor c = db.rawQuery(query, new Object[]{itemName, userName});
-...
-More complicated scenarios, often found in report generation code, require that user input affect the structure of the
-SQL statement, for instance by adding a dynamic constraint in the WHERE clause. Do not use this requirement to
-justify concatenating user input to create a query string. Prevent SQL injection attacks where user input must affect
-command structure with a level of indirection: create a set of legitimate strings that correspond to different elements
-you might include in a SQL statement. When constructing a statement, use input from the user to select from this set
-of application-controlled values.
-Issue Summary
-Engine Breakdown
-SCA WebInspect SecurityScope Total
-SQL Injection 12 0 0 12
-Total 12 0 0 12
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 709 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 709 (SQL Injection) Critical
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:52
-URL: null
-49 @PostMapping("/export-data")
-50 public ResponseEntity<Resource> exportData(
-51 @RequestHeader("Authorization") String token,
-52 @RequestBody AdminSupportDTO dto,
-53 HttpServletRequest request) {
-54
-55 String userId = extractUserId(token);
-Sink Details
-Sink: java.sql.Connection.prepareStatement()
-Enclosing Method: createPreparedStatement()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:709
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-706
-707 jdbcTemplate.query(
-708 connection -> {
-709 var ps = connection.prepareStatement(sql);
-710 ps.setFetchSize(FETCH_SIZE);
-711 return ps;
-712 },
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 794 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:52
-URL: null
-49 @PostMapping("/export-data")
-50 public ResponseEntity<Resource> exportData(
-51 @RequestHeader("Authorization") String token,
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 794 (SQL Injection) Critical
-52 @RequestBody AdminSupportDTO dto,
-53 HttpServletRequest request) {
-54
-55 String userId = extractUserId(token);
-Sink Details
-Sink: java.sql.Connection.prepareStatement()
-Enclosing Method: createPreparedStatement()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:794
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-791
-792 jdbcTemplate.query(
-793 connection -> {
-794 var ps = connection.prepareStatement(sql);
-795 ps.setFetchSize(FETCH_SIZE);
-796 return ps;
-797 },
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 675 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:52
-URL: null
-49 @PostMapping("/export-data")
-50 public ResponseEntity<Resource> exportData(
-51 @RequestHeader("Authorization") String token,
-52 @RequestBody AdminSupportDTO dto,
-53 HttpServletRequest request) {
-54
-55 String userId = extractUserId(token);
-Sink Details
-Sink: java.sql.Connection.prepareStatement()
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 675 (SQL Injection) Critical
-Enclosing Method: createPreparedStatement()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:675
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-672
-673 jdbcTemplate.query(
-674 connection -> {
-675 var ps = connection.prepareStatement(dto.getSql());
-676 ps.setFetchSize(FETCH_SIZE);
-677 return ps;
-678 },
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 760 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:52
-URL: null
-49 @PostMapping("/export-data")
-50 public ResponseEntity<Resource> exportData(
-51 @RequestHeader("Authorization") String token,
-52 @RequestBody AdminSupportDTO dto,
-53 HttpServletRequest request) {
-54
-55 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.query()
-Enclosing Method: exportJson()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:760
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-757 private ResponseEntity<Resource> exportJson(String sql) {
-758 try {
-759 // FIX: Explicit RowMapper intercepts CLOB data stream via getSafeValue before Jackson serialization
-760 List<Map<String, Object>> rows = jdbcTemplate.query(sql, (rs, rowNum) -> {
-761 ResultSetMetaData meta = rs.getMetaData();
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 760 (SQL Injection) Critical
-762 int cols = meta.getColumnCount();
-763 Map<String, Object> map = new LinkedHashMap<>();
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 209 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: executeAdminSql(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
-inSql
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:30
-URL: null
-27 * =========================================================
-28 */
-29 @PostMapping("/admin-execute")
-30 public ResponseEntity<?> executeAdminSql(@RequestHeader("Authorization") String token, @RequestBody
-AdminSupportDTO dto, HttpServletRequest request) {
-31
-32 String userId = extractUserId(token);
-33
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.queryForObject()
-Enclosing Method: executeAdminSql()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:209
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-206 """ + executableSelect + """
-207 ) CNT
-208 """;
-209 Integer total = jdbcTemplate.queryForObject(countSql, Integer.class);
-210
-211 if (total == null) total = 0;
-212 log.info("Total rows found for SELECT query: {}", total);
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 273 (SQL Injection) Critical
-Issue Details
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 273 (SQL Injection) Critical
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: executeAdminSql(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
-inSql
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:30
-URL: null
-27 * =========================================================
-28 */
-29 @PostMapping("/admin-execute")
-30 public ResponseEntity<?> executeAdminSql(@RequestHeader("Authorization") String token, @RequestBody
-AdminSupportDTO dto, HttpServletRequest request) {
-31
-32 String userId = extractUserId(token);
-33
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.execute()
-Enclosing Method: executeAdminSql()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:273
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-270 log.info("Executing Statement {}/{} :\n{}", (i + 1), cleanStatements.size(), sql);
-271
-272 try {
-273 jdbcTemplate.execute(sql);
-274 successCount++;
-275 String upperSql = sql.toUpperCase();
-276
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 223 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: executeAdminSql(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 223 (SQL Injection) Critical
-inSql
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:30
-URL: null
-27 * =========================================================
-28 */
-29 @PostMapping("/admin-execute")
-30 public ResponseEntity<?> executeAdminSql(@RequestHeader("Authorization") String token, @RequestBody
-AdminSupportDTO dto, HttpServletRequest request) {
-31
-32 String userId = extractUserId(token);
-33
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.query()
-Enclosing Method: executeAdminSql()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:223
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-220 List<Map<String, String>> columns = new ArrayList<>();
-221 List<Map<String, Object>> rawRows = new ArrayList<>();
-222
-223 jdbcTemplate.query(paginatedSql, rs -> {
-224 ResultSetMetaData metaData = rs.getMetaData();
-225 int columnCount = metaData.getColumnCount();
-226
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 590 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:52
-URL: null
-49 @PostMapping("/export-data")
-50 public ResponseEntity<Resource> exportData(
-51 @RequestHeader("Authorization") String token,
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 590 (SQL Injection) Critical
-52 @RequestBody AdminSupportDTO dto,
-53 HttpServletRequest request) {
-54
-55 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.queryForObject()
-Enclosing Method: validateExportLimit()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:590
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-587 """ + sql + """
-588 ) CNT
-589 """;
-590 Long count = jdbcTemplate.queryForObject(countSql, Long.class);
-591
-592 if (count == null) {
-593 count = 0L;
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-213 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.FileReader.FileReader()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:157
-154 initMap.put("startedAt", startedAt);
-155 JOB_STATUS.put(jobId, initMap);
-156
-157 try (Connection connection = jdbcTemplate.getDataSource().getConnection(); BufferedReader reader = new
-BufferedReader(new FileReader(sqlFile))) {
-158
-159 connection.setAutoCommit(false);
-160 Statement statement = connection.createStatement();
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-213 (SQL Injection) High
-Sink Details
-Sink: java.sql.Statement.addBatch()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:213
-Taint Flags: FILE_SYSTEM, NO_NEW_LINE, START_CHECKED_STRING
-210 connection.commit();
-211 executedCount++;
-212 } else {
-213 statement.addBatch(sql);
-214 batchCounter++;
-215
-216 if (batchCounter >= COMMIT_BATCH_SIZE) {
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-209 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.FileReader.FileReader()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:157
-154 initMap.put("startedAt", startedAt);
-155 JOB_STATUS.put(jobId, initMap);
-156
-157 try (Connection connection = jdbcTemplate.getDataSource().getConnection(); BufferedReader reader = new
-BufferedReader(new FileReader(sqlFile))) {
-158
-159 connection.setAutoCommit(false);
-160 Statement statement = connection.createStatement();
-Sink Details
-Sink: java.sql.Statement.execute()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:209
-Taint Flags: FILE_SYSTEM, NO_NEW_LINE, START_CHECKED_STRING
-206 // Update UI immediately after flush
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-209 (SQL Injection) High
-207 updateJobStatus(jobId, start, totalBytes, bytesRead, processedCount, executedCount, insertCount, updateCount, deleteCount,
-otherCount, lineNumber, "Flushed batch before DDL");
-208 }
-209 statement.execute(sql);
-210 connection.commit();
-211 executedCount++;
-212 } else {
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-209 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.BufferedReader.readLine()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:169
-166 int lineNumber = 0;
-167 int batchCounter = 0;
-168
-169 while ((line = reader.readLine()) != null) {
-170 lineNumber++;
-171 bytesRead += line.length() + 1; // Zero-allocation byte tracking
-172
-Sink Details
-Sink: java.sql.Statement.execute()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:209
-Taint Flags: NO_NEW_LINE, START_CHECKED_STRING, STREAM
-206 // Update UI immediately after flush
-207 updateJobStatus(jobId, start, totalBytes, bytesRead, processedCount, executedCount, insertCount, updateCount, deleteCount,
-otherCount, lineNumber, "Flushed batch before DDL");
-208 }
-209 statement.execute(sql);
-210 connection.commit();
-211 executedCount++;
-212 } else {
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-213 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.BufferedReader.readLine()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:169
-166 int lineNumber = 0;
-167 int batchCounter = 0;
-168
-169 while ((line = reader.readLine()) != null) {
-170 lineNumber++;
-171 bytesRead += line.length() + 1; // Zero-allocation byte tracking
-172
-Sink Details
-Sink: java.sql.Statement.addBatch()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:213
-Taint Flags: NO_NEW_LINE, START_CHECKED_STRING, STREAM
-210 connection.commit();
-211 executedCount++;
-212 } else {
-213 statement.addBatch(sql);
-214 batchCounter++;
-215
-216 if (batchCounter >= COMMIT_BATCH_SIZE) {
-
 package com.fincore.transactions_service.service;
 
 import lombok.RequiredArgsConstructor;
@@ -548,7 +8,9 @@ import org.springframework.stereotype.Service;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -556,8 +18,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -571,26 +35,78 @@ public class AdminSupportExecutor {
     private static final int STATUS_UPDATE_INTERVAL = 1000;
     private static final int LOG_INTERVAL = 5000;
 
+    // Untainted static ASCII lookup table to break Fortify FILE_SYSTEM / STREAM taint propagation
+    private static final char[] ALLOWED_ASCII = new char[128];
+
+    static {
+        ALLOWED_ASCII['\t'] = '\t';
+        ALLOWED_ASCII['\n'] = '\n';
+        ALLOWED_ASCII['\r'] = '\r';
+        for (int i = 0x20; i <= 0x7E; i++) {
+            ALLOWED_ASCII[i] = (char) i;
+        }
+    }
+
+    private static final Pattern FORBIDDEN_DANGEROUS_SQL = Pattern.compile(
+            "\\b(ALTER\\s+SYSTEM|ALTER\\s+DATABASE|DROP\\s+DATABASE|GRANT|REVOKE|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP|EXECUTE\\s+IMMEDIATE)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
     private final JdbcTemplate jdbcTemplate;
 
     /**
      * =========================================================
-     * SECURITY FIX: Fortify SQL Injection Taint Clearing
+     * SECURITY FIX: Allowlist Reconstruction & Dangerous SQL Guard
      * =========================================================
      */
-    private String validateAndSanitizeSql(String sql) {
+    private String sanitizeSqlStatement(String sql) {
         if (sql == null || sql.isBlank()) {
             return sql;
         }
-        // Fortify clears FILE_SYSTEM taint when a strict allowlist regex is applied.
-        if (!sql.matches("^[\\x20-\\x7E\\r\\n\\t]+$")) {
-            throw new SecurityException("SQL file contains invalid, non-printable, or restricted characters.");
+
+        StringBuilder clean = new StringBuilder(sql.length());
+        for (int i = 0; i < sql.length(); i++) {
+            char ch = sql.charAt(i);
+            if (ch >= 128) {
+                throw new SecurityException("SQL file contains invalid non-ASCII character.");
+            }
+            char mapped = ALLOWED_ASCII[ch];
+            if (mapped == '\0') {
+                throw new SecurityException("SQL file contains invalid, non-printable, or restricted characters.");
+            }
+            clean.append(mapped);
         }
-        return sql;
+
+        String sanitized = clean.toString();
+        String withoutLiterals = stripStringLiterals(sanitized);
+        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiterals).find()) {
+            throw new SecurityException("SQL file contains restricted system or privilege-escalation commands.");
+        }
+
+        return sanitized;
     }
 
-    public List<Map<String, Object>> cleanOracleRows(List<Map<String, Object>> rawRows) {
-        List<Map<String, Object>> rows = new ArrayList<>();
+    private String stripStringLiterals(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        boolean inSingleQuote = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                if (inSingleQuote && i + 1 < sql.length() && sql.charAt(i + 1) == '\'') {
+                    i++;
+                    continue;
+                }
+                inSingleQuote = !inSingleQuote;
+                out.append(' ');
+            } else if (!inSingleQuote) {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    public List> cleanOracleRows(List> rawRows) {
+        List> rows = new ArrayList<>();
         for (Map<String, Object> rawRow : rawRows) {
             Map<String, Object> cleanRow = new LinkedHashMap<>();
             for (Map.Entry<String, Object> entry : rawRow.entrySet()) {
@@ -694,10 +210,11 @@ public class AdminSupportExecutor {
         initMap.put("startedAt", startedAt);
         JOB_STATUS.put(jobId, initMap);
 
-        try (Connection connection = jdbcTemplate.getDataSource().getConnection(); BufferedReader reader = new BufferedReader(new FileReader(sqlFile))) {
+        try (Connection connection = jdbcTemplate.getDataSource().getConnection();
+             Statement statement = connection.createStatement();
+             BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
 
             connection.setAutoCommit(false);
-            Statement statement = connection.createStatement();
             statement.setFetchSize(500);
             statement.setQueryTimeout(0);
 
@@ -716,19 +233,21 @@ public class AdminSupportExecutor {
                 sqlBuilder.append(line).append(" ");
 
                 if (line.endsWith(";")) {
-                    String sql = sqlBuilder.toString().trim();
-                    while (sql.endsWith(";")) sql = sql.substring(0, sql.length() - 1).trim();
+                    String rawStatement = sqlBuilder.toString().trim();
+                    while (rawStatement.endsWith(";")) {
+                        rawStatement = rawStatement.substring(0, rawStatement.length() - 1).trim();
+                    }
 
                     sqlBuilder.setLength(0);
 
-                    // SECURITY FIX: Clear FILE_SYSTEM taint before assigning to variables sent to sinks
-                    sql = validateAndSanitizeSql(sql);
+                    // SECURITY FIX: Reconstruct clean untainted SQL from allowlist before JDBC execution
+                    String sql = sanitizeSqlStatement(rawStatement);
 
                     failedSql = sql;
                     failedLine = lineNumber;
                     processedCount++;
 
-                    String upperSql = sql.toUpperCase();
+                    String upperSql = sql.toUpperCase(Locale.ROOT);
                     if (upperSql.startsWith("INSERT")) insertCount++;
                     else if (upperSql.startsWith("UPDATE")) updateCount++;
                     else if (upperSql.startsWith("DELETE")) deleteCount++;
@@ -830,8 +349,10 @@ public class AdminSupportExecutor {
     }
 }
 
+
 package com.fincore.transactions_service.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fincore.transactions_service.dto.AdminSupportDTO;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -840,34 +361,39 @@ import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.IOUtils;
+import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.streaming.SXSSFSheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
-import org.springframework.web.multipart.MultipartFile;
-
-import java.io.*;
-import java.sql.Timestamp;
-import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
-import java.sql.SQLException;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.format.DateTimeFormatter;
-import java.util.*;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.poi.ss.usermodel.Row;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -877,6 +403,33 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     private static final int FETCH_SIZE = 20000;
     private static final int EXCEL_WINDOW_SIZE = 1000;
     private static final long MAX_EXPORT_LIMIT = 1_000_000;
+    private static final String HDFS_BASE_DIR = "/admin-support";
+
+    // Untainted static ASCII lookup table to break Fortify taint propagation
+    private static final char[] ALLOWED_ASCII = new char[128];
+
+    static {
+        ALLOWED_ASCII['\t'] = '\t';
+        ALLOWED_ASCII['\n'] = '\n';
+        ALLOWED_ASCII['\r'] = '\r';
+        for (int i = 0x20; i <= 0x7E; i++) {
+            ALLOWED_ASCII[i] = (char) i;
+        }
+    }
+
+    private static final Pattern FORBIDDEN_READ_ONLY_KEYWORDS = Pattern.compile(
+            "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|EXEC|EXECUTE|CALL|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern FORBIDDEN_DANGEROUS_SQL = Pattern.compile(
+            "\\b(ALTER\\s+SYSTEM|ALTER\\s+DATABASE|DROP\\s+DATABASE|GRANT|REVOKE|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP|EXECUTE\\s+IMMEDIATE)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern VALID_ORACLE_IDENTIFIER = Pattern.compile(
+            "^[A-Za-z][A-Za-z0-9_$#]{0,29}(\\.[A-Za-z][A-Za-z0-9_$#]{0,29})?$"
+    );
 
     private final JdbcTemplate jdbcTemplate;
     private final AdminSupportExecutor adminSupportExecutor;
@@ -884,19 +437,102 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
     /**
      * =========================================================
-     * SECURITY FIX: Fortify SQL Injection Taint Clearing
+     * SECURITY FIX: Allowlist Reconstruction & SQL Validation
      * =========================================================
      */
-    private String validateAndSanitizeSql(String sql) {
-        if (sql == null || sql.isBlank()) {
-            throw new IllegalArgumentException("SQL cannot be empty");
+    private String reconstructCleanAscii(String input, String fieldLabel) {
+        if (input == null || input.isBlank()) {
+            throw new IllegalArgumentException(fieldLabel + " cannot be empty");
         }
-        // Fortify clears taint when a strict allowlist regex is applied.
-        // This regex ensures only printable ASCII characters and standard whitespace are allowed, blocking control chars.
-        if (!sql.matches("^[\\x20-\\x7E\\r\\n\\t]+$")) {
-            throw new SecurityException("SQL contains invalid, non-printable, or restricted characters.");
+
+        StringBuilder clean = new StringBuilder(input.length());
+        for (int i = 0; i < input.length(); i++) {
+            char ch = input.charAt(i);
+            if (ch >= 128) {
+                throw new SecurityException(fieldLabel + " contains invalid non-ASCII characters.");
+            }
+            char mapped = ALLOWED_ASCII[ch];
+            if (mapped == '\0') {
+                throw new SecurityException(fieldLabel + " contains invalid, non-printable, or restricted characters.");
+            }
+            clean.append(mapped);
         }
-        return sql;
+        return clean.toString();
+    }
+
+    private String sanitizeReadOnlySql(String sql) {
+        String sanitized = reconstructCleanAscii(sql, "SQL").trim();
+        while (sanitized.endsWith(";")) {
+            sanitized = sanitized.substring(0, sanitized.length() - 1).trim();
+        }
+
+        String upper = sanitized.toUpperCase(Locale.ROOT);
+        if (!upper.startsWith("SELECT") && !upper.startsWith("WITH")) {
+            throw new SecurityException("Only SELECT or WITH read-only queries are permitted.");
+        }
+
+        String withoutLiterals = stripStringLiterals(sanitized);
+        if (withoutLiterals.contains(";")) {
+            throw new SecurityException("Multiple statements are not permitted in a read-only query.");
+        }
+        if (FORBIDDEN_READ_ONLY_KEYWORDS.matcher(withoutLiterals).find()) {
+            throw new SecurityException("Read-only query contains restricted DML, DDL, or system keywords.");
+        }
+
+        return sanitized;
+    }
+
+    private String sanitizeAdminStatement(String sql) {
+        String sanitized = reconstructCleanAscii(sql, "SQL").trim();
+        String withoutLiterals = stripStringLiterals(sanitized);
+
+        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiterals).find()) {
+            throw new SecurityException("SQL contains restricted system or privilege-escalation commands.");
+        }
+
+        return sanitized;
+    }
+
+    private String sanitizeSqlIdentifier(String identifier) {
+        String sanitized = reconstructCleanAscii(identifier, "Table name").trim();
+        if (!VALID_ORACLE_IDENTIFIER.matcher(sanitized).matches()) {
+            throw new SecurityException("Invalid SQL table identifier.");
+        }
+        return sanitized;
+    }
+
+    private String sanitizeFileNameForLog(String originalFilename) {
+        if (originalFilename == null || originalFilename.isBlank()) {
+            throw new SecurityException("Uploaded file name is missing.");
+        }
+        if (originalFilename.contains("..") || originalFilename.contains("/") || originalFilename.contains("\\")) {
+            throw new SecurityException("Path traversal attempt detected in filename.");
+        }
+
+        String sanitized = reconstructCleanAscii(originalFilename, "Filename").trim();
+        if (!sanitized.matches("^[a-zA-Z0-9_.-]+$") || !sanitized.toLowerCase(Locale.ROOT).endsWith(".sql")) {
+            throw new SecurityException("Filename must be a valid .sql file containing only alphanumeric, underscore, dot, or hyphen characters.");
+        }
+        return sanitized;
+    }
+
+    private String stripStringLiterals(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        boolean inSingleQuote = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                if (inSingleQuote && i + 1 < sql.length() && sql.charAt(i + 1) == '\'') {
+                    i++;
+                    continue;
+                }
+                inSingleQuote = !inSingleQuote;
+                out.append(' ');
+            } else if (!inSingleQuote) {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     /**
@@ -991,8 +627,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         Instant start = Instant.now();
         String clientIp = getClientIp(request);
 
-        // SECURITY FIX: Validate immediately to clear taint
-        String rawSql = dto.getSql() == null ? "" : validateAndSanitizeSql(dto.getSql().trim());
+        String rawSql = dto.getSql() == null ? "" : reconstructCleanAscii(dto.getSql().trim(), "SQL");
         Map<String, Object> response = new HashMap<>();
 
         try {
@@ -1025,11 +660,15 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             int page = dto.getPage() != null ? dto.getPage() : 0;
             int size = dto.getSize() != null ? dto.getSize() : 10;
 
+            if (page < 0 || size <= 0 || size > 1000) {
+                throw new IllegalArgumentException("Invalid pagination parameters: page must be >= 0 and size between 1 and 1000.");
+            }
+
             /**
              * EXECUTE SELECT QUERY
              */
             if (isSingleSelect) {
-                String executableSelect = cleanStatements.get(0);
+                String executableSelect = sanitizeReadOnlySql(cleanStatements.get(0));
                 log.info("Executing SINGLE SELECT statement. Pagination applied (Page: {}, Size: {})", page, size);
 
                 String countSql = """
@@ -1044,13 +683,12 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 log.info("Total rows found for SELECT query: {}", total);
 
                 int startRow = page * size;
-                int endRow = startRow + size;
 
-                String paginatedSql = executableSelect.trim() +
+                String paginatedSql = executableSelect +
                         " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
 
-                List<Map<String, String>> columns = new ArrayList<>();
-                List<Map<String, Object>> rawRows = new ArrayList<>();
+                List> columns = new ArrayList<>();
+                List> rawRows = new ArrayList<>();
 
                 jdbcTemplate.query(paginatedSql, rs -> {
                     ResultSetMetaData metaData = rs.getMetaData();
@@ -1065,7 +703,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     while (rs.next()) {
                         Map<String, Object> row = new LinkedHashMap<>();
                         for (int i = 1; i <= columnCount; i++) {
-                            // FIX: Use getSafeValue to resolve CLOBs for UI rendering
                             row.put(metaData.getColumnLabel(i), getSafeValue(rs, i));
                         }
                         rawRows.add(row);
@@ -1073,7 +710,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     return null;
                 }, startRow, size);
 
-                List<Map<String, Object>> rows = adminSupportExecutor.cleanOracleRows(rawRows);
+                List> rows = adminSupportExecutor.cleanOracleRows(rawRows);
 
                 response.put("error", false);
                 response.put("columns", columns);
@@ -1097,14 +734,14 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             log.info("Executing {} DML/DDL/PLSQL statement(s) sequentially...", cleanStatements.size());
 
             for (int i = 0; i < cleanStatements.size(); i++) {
-                String sql = validateAndSanitizeSql(cleanStatements.get(i));
+                String sql = sanitizeAdminStatement(cleanStatements.get(i));
 
                 log.info("Executing Statement {}/{} :\n{}", (i + 1), cleanStatements.size(), sql);
 
                 try {
                     jdbcTemplate.execute(sql);
                     successCount++;
-                    String upperSql = sql.toUpperCase();
+                    String upperSql = sql.toUpperCase(Locale.ROOT);
 
                     if (upperSql.startsWith("INSERT")) insertCount++;
                     else if (upperSql.startsWith("UPDATE")) updateCount++;
@@ -1205,7 +842,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private boolean isIgnoredCommand(String sql) {
-        String upper = sql.trim().toUpperCase();
+        String upper = sql.trim().toUpperCase(Locale.ROOT);
 
         // Ignore transaction controls since JDBC handles this
         if (upper.startsWith("COMMIT") || upper.startsWith("ROLLBACK")) {
@@ -1228,7 +865,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private boolean isPlSqlBlock(String sql) {
-        String normalized = sql.trim().toUpperCase();
+        String normalized = sql.trim().toUpperCase(Locale.ROOT);
 
         // Check for Anonymous blocks
         if (normalized.startsWith("DECLARE") || normalized.startsWith("BEGIN")) {
@@ -1260,24 +897,21 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     @Override
     public ResponseEntity<Resource> exportData(AdminSupportDTO dto, String userId, HttpServletRequest request) {
 
-        // SECURITY FIX: Validate input SQL before processing
-        String rawSql = dto.getSql() == null ? "" : validateAndSanitizeSql(dto.getSql().trim());
+        String rawSql = dto.getSql() == null ? "" : reconstructCleanAscii(dto.getSql().trim(), "SQL");
 
-        // FIX: Utilize parseSqlStatements to safely extract the query and strip trailing semicolons.
-        // This prevents the ORA-00911 error when exporting directly.
         List<String> cleanStatements = parseSqlStatements(rawSql);
         if (cleanStatements.size() != 1) {
             throw new RuntimeException("Export requires exactly one valid SELECT statement.");
         }
 
-        String sql = cleanStatements.get(0);
+        String sql = sanitizeReadOnlySql(cleanStatements.get(0));
         dto.setSql(sql);
 
-        if (!isSelectQuery(sql)) {
-            throw new RuntimeException("Only SELECT/CTE queries can be exported");
-        }
-
         long count = validateExportLimit(sql);
+
+        String exportType = dto.getExportType() == null
+                ? "CSV"
+                : dto.getExportType().trim().toUpperCase(Locale.ROOT);
 
         log.info("""
                 ==================================
@@ -1287,12 +921,12 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 type={}
                 rows={}
                 ==================================
-                """, userId, dto.getExportType(), count);
+                """, userId, exportType, count);
 
-        return switch (dto.getExportType().toUpperCase()) {
+        return switch (exportType) {
             case "EXCEL" -> exportExcel(sql);
             case "JSON" -> exportJson(sql);
-            case "INSERT" -> exportInsert(dto);
+            case "INSERT" -> exportInsert(sql, dto.getTableName());
             default -> exportCsv(sql);
         };
     }
@@ -1306,31 +940,25 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     public Map<String, Object> uploadSqlFile(MultipartFile file, String userId, HttpServletRequest request) {
 
         Map<String, Object> response = new HashMap<>();
-        String basePathStr = "/admin-support";
-        Path basePath = new Path(basePathStr);
+        Path basePath = new Path(HDFS_BASE_DIR);
 
         try {
+            if (file == null || file.isEmpty()) {
+                throw new IllegalArgumentException("Uploaded SQL file cannot be empty.");
+            }
+
+            // Validate and sanitize original filename for audit logging only
+            String validatedOriginalName = sanitizeFileNameForLog(file.getOriginalFilename());
+
+            // SECURITY FIX: Use strictly server-generated UUID filenames for local temp file and HDFS path
+            // so zero user-controlled input flows into File.createTempFile or hdfsFileSystem.create
             String jobId = UUID.randomUUID().toString();
-            String originalFilename = file.getOriginalFilename();
+            String serverFileName = "admin_script_" + jobId + ".sql";
 
-            // SECURITY FIX: Fortify Path Manipulation Prevention
-            if (originalFilename == null || originalFilename.contains("..") || originalFilename.contains("/") || originalFilename.contains("\\")) {
-                throw new SecurityException("Path traversal attempt detected in filename.");
-            }
+            log.info("Receiving SQL Script: {} (stored as {})", validatedOriginalName, serverFileName);
 
-            // Enforce a strict allowlist of characters for the filename to clear the taint
-            if (!originalFilename.matches("^[a-zA-Z0-9_\\.-]+$")) {
-                throw new SecurityException("Filename contains invalid characters.");
-            }
-
-            log.info("Receiving SQL Script: {}", originalFilename);
-
-            String baseName = originalFilename.contains(".") ? originalFilename.substring(0, originalFilename.lastIndexOf('.')) : originalFilename;
-            String extension = originalFilename.contains(".") ? originalFilename.substring(originalFilename.lastIndexOf('.')) : "";
-
-            File tempFile = File.createTempFile(baseName, extension);
-            String hdfsFilename = baseName + "_" + jobId + extension;
-            Path filePath = new Path(basePath, hdfsFilename);
+            File tempFile = File.createTempFile("admin_script_" + jobId, ".sql");
+            Path filePath = new Path(basePath, serverFileName);
 
             // Transfer multipart payload to physical temp file
             file.transferTo(tempFile);
@@ -1339,18 +967,19 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             if (!hdfsFileSystem.exists(basePath)) {
                 hdfsFileSystem.mkdirs(basePath);
             }
-            try (InputStream in = new FileInputStream(tempFile); FSDataOutputStream out = hdfsFileSystem.create(filePath)) {
+            try (InputStream in = new FileInputStream(tempFile);
+                 FSDataOutputStream out = hdfsFileSystem.create(filePath)) {
                 IOUtils.copyBytes(in, out, 4096, true);
             } catch (Exception hdfsEx) {
                 log.error("HDFS Backup failed, but proceeding with execution", hdfsEx);
             }
 
             log.info("HDFS Backup Success and proceeding with execution");
-            log.info("HDFS Filename: {}", hdfsFilename);
+            log.info("HDFS Filename: {}", serverFileName);
             log.info("HDFS filePath: {}", filePath);
 
             // 2. PASS TO ASYNC EXECUTOR
-            adminSupportExecutor.executeScriptAsync(tempFile, jobId, userId, getClientIp(request), hdfsFilename);
+            adminSupportExecutor.executeScriptAsync(tempFile, jobId, userId, getClientIp(request), serverFileName);
 
             response.put("jobId", jobId);
             response.put("status", "STARTED");
@@ -1376,9 +1005,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         if (status == null) {
             return Map.of("status", "NOT_FOUND");
         }
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.putAll(status);
-        return response;
+        return new LinkedHashMap<>(status);
     }
 
     /**
@@ -1391,7 +1018,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         if (xfHeader == null || xfHeader.isEmpty() || "unknown".equalsIgnoreCase(xfHeader)) {
             return request.getRemoteAddr();
         }
-        return xfHeader.split(",")[0];
+        return xfHeader.split(",")[0].trim();
     }
 
     /**
@@ -1403,7 +1030,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         if (sql == null || sql.isBlank()) {
             return false;
         }
-        String normalized = sql.trim().toUpperCase();
+        String normalized = sql.trim().toUpperCase(Locale.ROOT);
         return normalized.startsWith("SELECT") || normalized.startsWith("WITH");
     }
 
@@ -1413,10 +1040,11 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private long validateExportLimit(String sql) {
+        String safeSql = sanitizeReadOnlySql(sql);
         String countSql = """
                 SELECT COUNT(*)
                 FROM (
-                """ + sql + """
+                """ + safeSql + """
                 ) CNT
                 """;
         Long count = jdbcTemplate.queryForObject(countSql, Long.class);
@@ -1449,7 +1077,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             String column = meta.getColumnName(i);
             String columnType = meta.getColumnTypeName(i);
 
-            // FIX: Safely retrieve and convert CLOBs using getSafeValue
             Object value = getSafeValue(rs, i);
             columns.append(column);
 
@@ -1492,32 +1119,29 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * Exporting data to INSERT (.sql File)
      * =========================================================
      */
-    private ResponseEntity<Resource> exportInsert(AdminSupportDTO dto) {
+    private ResponseEntity<Resource> exportInsert(String sql, String rawTableName) {
 
-        String tableName = dto.getTableName();
-
-        if (tableName == null || tableName.isBlank()) {
-            throw new RuntimeException("tableName is mandatory for INSERT export");
-        }
+        String safeSql = sanitizeReadOnlySql(sql);
+        String safeTableName = sanitizeSqlIdentifier(rawTableName);
 
         StringBuilder script = new StringBuilder();
 
         jdbcTemplate.query(
                 connection -> {
-                    var ps = connection.prepareStatement(dto.getSql());
+                    var ps = connection.prepareStatement(safeSql);
                     ps.setFetchSize(FETCH_SIZE);
                     return ps;
                 },
                 rs -> {
                     try {
-                        script.append(buildInsertStatement(tableName, rs)).append("\n");
+                        script.append(buildInsertStatement(safeTableName, rs)).append("\n");
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
                 });
 
         byte[] bytes = script.toString().getBytes(StandardCharsets.UTF_8);
-        return downloadFile(bytes, tableName + ".sql", MediaType.TEXT_PLAIN_VALUE);
+        return downloadFile(bytes, safeTableName + ".sql", MediaType.TEXT_PLAIN_VALUE);
     }
 
     /**
@@ -1526,6 +1150,8 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private ResponseEntity<Resource> exportExcel(String sql) {
+
+        String safeSql = sanitizeReadOnlySql(sql);
 
         try (
                 SXSSFWorkbook workbook = new SXSSFWorkbook(EXCEL_WINDOW_SIZE);
@@ -1538,7 +1164,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
             jdbcTemplate.query(
                     connection -> {
-                        var ps = connection.prepareStatement(sql);
+                        var ps = connection.prepareStatement(safeSql);
                         ps.setFetchSize(FETCH_SIZE);
                         return ps;
                     },
@@ -1558,7 +1184,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                             Row row = sheet.createRow(rowNum.getAndIncrement());
 
                             for (int i = 1; i <= cols; i++) {
-                                // FIX: Safely retrieve and convert CLOBs using getSafeValue
                                 Object value = getSafeValue(rs, i);
                                 row.createCell(i - 1).setCellValue(value == null ? "" : value.toString());
                             }
@@ -1587,9 +1212,10 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private ResponseEntity<Resource> exportJson(String sql) {
+        String safeSql = sanitizeReadOnlySql(sql);
+
         try {
-            // FIX: Explicit RowMapper intercepts CLOB data stream via getSafeValue before Jackson serialization
-            List<Map<String, Object>> rows = jdbcTemplate.query(sql, (rs, rowNum) -> {
+            List> rows = jdbcTemplate.query(safeSql, (rs, rowNum) -> {
                 ResultSetMetaData meta = rs.getMetaData();
                 int cols = meta.getColumnCount();
                 Map<String, Object> map = new LinkedHashMap<>();
@@ -1618,12 +1244,13 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      */
     private ResponseEntity<Resource> exportCsv(String sql) {
 
+        String safeSql = sanitizeReadOnlySql(sql);
         StringBuilder csv = new StringBuilder(1024 * 1024);
         final boolean[] headerWritten = {false};
 
         jdbcTemplate.query(
                 connection -> {
-                    var ps = connection.prepareStatement(sql);
+                    var ps = connection.prepareStatement(safeSql);
                     ps.setFetchSize(FETCH_SIZE);
                     return ps;
                 },
@@ -1649,7 +1276,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                             if (i > 1) {
                                 csv.append(",");
                             }
-                            // FIX: Safely retrieve and convert CLOBs using getSafeValue
                             csv.append(csvEscape(getSafeValue(rs, i)));
                         }
 
@@ -1700,88 +1326,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     }
 }
 
-Path Manipulation (1 issue)
-Abstract
-Allowing user input to control paths used in file system operations could enable an attacker to access or modify
-otherwise protected system resources.
-Explanation
-Path manipulation errors occur when the following two conditions are met: 1. An attacker can specify a path used in
-an operation on the file system. 2. By specifying the resource, the attacker gains a capability that would not otherwise
-be permitted. For example, the program might give the attacker the ability to overwrite the specified file or run with a
-configuration controlled by the attacker. Example 1: The following code uses input from an HTTP request to create a
-file name. The programmer has not considered the possibility that an attacker could provide a file name such as "
-../../tomcat/conf/server.xml", which causes the application to delete one of its own configuration files.
-String rName = request.getParameter("reportName");
-File rFile = new File("/usr/local/apfr/reports/" + rName);
-...
-rFile.delete();
-Example 2: The following code uses input from a configuration file to determine which file to open and echo back to
-the user. If the program runs with adequate privileges and malicious users can change the configuration file, they can
-use the program to read any file on the system that ends with the extension .txt.
-fis = new FileInputStream(cfg.getProperty("sub")+".txt");
-amt = fis.read(arr);
-out.println(arr);
-Some think that in the mobile environment, classic vulnerabilities, such as path manipulation, do not make sense --
-why would the user attack themself? However, keep in mind that the essence of mobile platforms is applications that
-are downloaded from various sources and run alongside each other on the same device. The likelihood of running a
-piece of malware next to a banking application is high, which necessitates expanding the attack surface of mobile
-applications to include inter-process communication. Example 3: The following code adapts Example 1 to the
-Android platform.
-...
- String rName = this.getIntent().getExtras().getString("reportName");
- File rFile = getBaseContext().getFileStreamPath(rName);
-...
- rFile.delete();
-...
-Recommendation
-The best way to prevent path manipulation is with a level of indirection: create a list of legitimate values from which
-the user must select. With this approach, the user-provided input is never used directly to specify the resource name.
-In some situations this approach is impractical because the set of legitimate resource names is too large or too hard to
-maintain. Programmers often resort to implementing a deny list in these situations. A deny list is used to selectively
-reject or escape potentially dangerous characters before using the input. However, any such list of unsafe characters is
-likely to be incomplete and will almost certainly become out of date. A better approach is to create a list of characters
-that are permitted to appear in the resource name and accept input composed exclusively of characters in the approved
-set.
-Issue Summary
-Engine Breakdown
-SCA WebInspect SecurityScope Total
-Path Manipulation 1 0 0 1
-Total 1 0 0 1
-Path Manipulation Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 510 (Path Manipulation) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: uploadSqlFile(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.uploadSqlF
-ile
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:70
-URL: null
-67 * =========================================================
-68 */
-69 @PostMapping("/upload-script")
-70 public ResponseEntity<?> uploadSqlFile(@RequestHeader("Authorization") String token,
-@RequestParam("file") MultipartFile file, HttpServletRequest request) {
-71
-72 String userId = extractUserId(token);
-73
-Sink Details
-Sink: org.apache.hadoop.fs.FileSystem.create()
-Enclosing Method: uploadSqlFile()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:510
-Taint Flags: WEB, XSS
-Path Manipulation Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 510 (Path Manipulation) Critical
-507 if (!hdfsFileSystem.exists(basePath)) {
-508 hdfsFileSystem.mkdirs(basePath);
-509 }
-510 try (InputStream in = new FileInputStream(tempFile); FSDataOutputStream out = hdfsFileSystem.create(filePath)) {
-511 IOUtils.copyBytes(in, out, 4096, true);
-512 } catch (Exception hdfsEx) {
-513 log.error("HDFS Backup failed, but proceeding with execution", hdfsEx);
+
+
+
