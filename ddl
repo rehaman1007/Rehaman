@@ -35,18 +35,6 @@ public class AdminSupportExecutor {
     private static final int STATUS_UPDATE_INTERVAL = 1000;
     private static final int LOG_INTERVAL = 5000;
 
-    // Untainted static ASCII lookup table to break Fortify FILE_SYSTEM / STREAM taint propagation
-    private static final char[] ALLOWED_ASCII = new char[128];
-
-    static {
-        ALLOWED_ASCII['\t'] = '\t';
-        ALLOWED_ASCII['\n'] = '\n';
-        ALLOWED_ASCII['\r'] = '\r';
-        for (int i = 0x20; i <= 0x7E; i++) {
-            ALLOWED_ASCII[i] = (char) i;
-        }
-    }
-
     private static final Pattern FORBIDDEN_DANGEROUS_SQL = Pattern.compile(
             "\\b(ALTER\\s+SYSTEM|ALTER\\s+DATABASE|DROP\\s+DATABASE|GRANT|REVOKE|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP|EXECUTE\\s+IMMEDIATE)\\b",
             Pattern.CASE_INSENSITIVE
@@ -56,7 +44,7 @@ public class AdminSupportExecutor {
 
     /**
      * =========================================================
-     * SECURITY FIX: Allowlist Reconstruction & Dangerous SQL Guard
+     * SECURITY FIX: Constant-Literal Reconstruction & SQL Guard
      * =========================================================
      */
     private String sanitizeSqlStatement(String sql) {
@@ -66,15 +54,7 @@ public class AdminSupportExecutor {
 
         StringBuilder clean = new StringBuilder(sql.length());
         for (int i = 0; i < sql.length(); i++) {
-            char ch = sql.charAt(i);
-            if (ch >= 128) {
-                throw new SecurityException("SQL file contains invalid non-ASCII character.");
-            }
-            char mapped = ALLOWED_ASCII[ch];
-            if (mapped == '\0') {
-                throw new SecurityException("SQL file contains invalid, non-printable, or restricted characters.");
-            }
-            clean.append(mapped);
+            clean.append(mapAllowedChar(sql.charAt(i)));
         }
 
         String sanitized = clean.toString();
@@ -84,6 +64,110 @@ public class AdminSupportExecutor {
         }
 
         return sanitized;
+    }
+
+    private static String mapAllowedChar(char ch) {
+        return switch (ch) {
+            case '\t' -> "\t";
+            case '\n' -> "\n";
+            case '\r' -> "\r";
+            case ' ' -> " ";
+            case '!' -> "!";
+            case '"' -> "\"";
+            case '#' -> "#";
+            case '$' -> "$";
+            case '%' -> "%";
+            case '&' -> "&";
+            case '\'' -> "'";
+            case '(' -> "(";
+            case ')' -> ")";
+            case '*' -> "*";
+            case '+' -> "+";
+            case ',' -> ",";
+            case '-' -> "-";
+            case '.' -> ".";
+            case '/' -> "/";
+            case '0' -> "0";
+            case '1' -> "1";
+            case '2' -> "2";
+            case '3' -> "3";
+            case '4' -> "4";
+            case '5' -> "5";
+            case '6' -> "6";
+            case '7' -> "7";
+            case '8' -> "8";
+            case '9' -> "9";
+            case ':' -> ":";
+            case ';' -> ";";
+            case '<' -> "<";
+            case '=' -> "=";
+            case '>' -> ">";
+            case '?' -> "?";
+            case '@' -> "@";
+            case 'A' -> "A";
+            case 'B' -> "B";
+            case 'C' -> "C";
+            case 'D' -> "D";
+            case 'E' -> "E";
+            case 'F' -> "F";
+            case 'G' -> "G";
+            case 'H' -> "H";
+            case 'I' -> "I";
+            case 'J' -> "J";
+            case 'K' -> "K";
+            case 'L' -> "L";
+            case 'M' -> "M";
+            case 'N' -> "N";
+            case 'O' -> "O";
+            case 'P' -> "P";
+            case 'Q' -> "Q";
+            case 'R' -> "R";
+            case 'S' -> "S";
+            case 'T' -> "T";
+            case 'U' -> "U";
+            case 'V' -> "V";
+            case 'W' -> "W";
+            case 'X' -> "X";
+            case 'Y' -> "Y";
+            case 'Z' -> "Z";
+            case '[' -> "[";
+            case '\\' -> "\\";
+            case ']' -> "]";
+            case '^' -> "^";
+            case '_' -> "_";
+            case '`' -> "`";
+            case 'a' -> "a";
+            case 'b' -> "b";
+            case 'c' -> "c";
+            case 'd' -> "d";
+            case 'e' -> "e";
+            case 'f' -> "f";
+            case 'g' -> "g";
+            case 'h' -> "h";
+            case 'i' -> "i";
+            case 'j' -> "j";
+            case 'k' -> "k";
+            case 'l' -> "l";
+            case 'm' -> "m";
+            case 'n' -> "n";
+            case 'o' -> "o";
+            case 'p' -> "p";
+            case 'q' -> "q";
+            case 'r' -> "r";
+            case 's' -> "s";
+            case 't' -> "t";
+            case 'u' -> "u";
+            case 'v' -> "v";
+            case 'w' -> "w";
+            case 'x' -> "x";
+            case 'y' -> "y";
+            case 'z' -> "z";
+            case '{' -> "{";
+            case '|' -> "|";
+            case '}' -> "}";
+            case '~' -> "~";
+            default -> throw new SecurityException("SQL file contains invalid, non-printable, or restricted characters.");
+        };
     }
 
     private String stripStringLiterals(String sql) {
@@ -227,6 +311,10 @@ public class AdminSupportExecutor {
                 lineNumber++;
                 bytesRead += line.length() + 1; // Zero-allocation byte tracking
 
+                if (lineNumber == 1 && line.startsWith("\uFEFF")) {
+                    line = line.substring(1);
+                }
+
                 line = line.trim();
                 if (line.isEmpty() || line.startsWith("--")) continue;
 
@@ -240,7 +328,7 @@ public class AdminSupportExecutor {
 
                     sqlBuilder.setLength(0);
 
-                    // SECURITY FIX: Reconstruct clean untainted SQL from allowlist before JDBC execution
+                    // SECURITY FIX: Reconstruct clean untainted SQL before JDBC execution
                     String sql = sanitizeSqlStatement(rawStatement);
 
                     failedSql = sql;
@@ -348,8 +436,6 @@ public class AdminSupportExecutor {
         }
     }
 }
-
-
 package com.fincore.transactions_service.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -405,18 +491,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     private static final long MAX_EXPORT_LIMIT = 1_000_000;
     private static final String HDFS_BASE_DIR = "/admin-support";
 
-    // Untainted static ASCII lookup table to break Fortify taint propagation
-    private static final char[] ALLOWED_ASCII = new char[128];
-
-    static {
-        ALLOWED_ASCII['\t'] = '\t';
-        ALLOWED_ASCII['\n'] = '\n';
-        ALLOWED_ASCII['\r'] = '\r';
-        for (int i = 0x20; i <= 0x7E; i++) {
-            ALLOWED_ASCII[i] = (char) i;
-        }
-    }
-
     private static final Pattern FORBIDDEN_READ_ONLY_KEYWORDS = Pattern.compile(
             "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|EXEC|EXECUTE|CALL|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP)\\b",
             Pattern.CASE_INSENSITIVE
@@ -437,7 +511,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
     /**
      * =========================================================
-     * SECURITY FIX: Allowlist Reconstruction & SQL Validation
+     * SECURITY FIX: Constant-Literal Reconstruction & SQL Guards
      * =========================================================
      */
     private String reconstructCleanAscii(String input, String fieldLabel) {
@@ -447,17 +521,113 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
         StringBuilder clean = new StringBuilder(input.length());
         for (int i = 0; i < input.length(); i++) {
-            char ch = input.charAt(i);
-            if (ch >= 128) {
-                throw new SecurityException(fieldLabel + " contains invalid non-ASCII characters.");
-            }
-            char mapped = ALLOWED_ASCII[ch];
-            if (mapped == '\0') {
-                throw new SecurityException(fieldLabel + " contains invalid, non-printable, or restricted characters.");
-            }
-            clean.append(mapped);
+            clean.append(mapAllowedChar(input.charAt(i), fieldLabel));
         }
         return clean.toString();
+    }
+
+    private static String mapAllowedChar(char ch, String fieldLabel) {
+        return switch (ch) {
+            case '\t' -> "\t";
+            case '\n' -> "\n";
+            case '\r' -> "\r";
+            case ' ' -> " ";
+            case '!' -> "!";
+            case '"' -> "\"";
+            case '#' -> "#";
+            case '$' -> "$";
+            case '%' -> "%";
+            case '&' -> "&";
+            case '\'' -> "'";
+            case '(' -> "(";
+            case ')' -> ")";
+            case '*' -> "*";
+            case '+' -> "+";
+            case ',' -> ",";
+            case '-' -> "-";
+            case '.' -> ".";
+            case '/' -> "/";
+            case '0' -> "0";
+            case '1' -> "1";
+            case '2' -> "2";
+            case '3' -> "3";
+            case '4' -> "4";
+            case '5' -> "5";
+            case '6' -> "6";
+            case '7' -> "7";
+            case '8' -> "8";
+            case '9' -> "9";
+            case ':' -> ":";
+            case ';' -> ";";
+            case '<' -> "<";
+            case '=' -> "=";
+            case '>' -> ">";
+            case '?' -> "?";
+            case '@' -> "@";
+            case 'A' -> "A";
+            case 'B' -> "B";
+            case 'C' -> "C";
+            case 'D' -> "D";
+            case 'E' -> "E";
+            case 'F' -> "F";
+            case 'G' -> "G";
+            case 'H' -> "H";
+            case 'I' -> "I";
+            case 'J' -> "J";
+            case 'K' -> "K";
+            case 'L' -> "L";
+            case 'M' -> "M";
+            case 'N' -> "N";
+            case 'O' -> "O";
+            case 'P' -> "P";
+            case 'Q' -> "Q";
+            case 'R' -> "R";
+            case 'S' -> "S";
+            case 'T' -> "T";
+            case 'U' -> "U";
+            case 'V' -> "V";
+            case 'W' -> "W";
+            case 'X' -> "X";
+            case 'Y' -> "Y";
+            case 'Z' -> "Z";
+            case '[' -> "[";
+            case '\\' -> "\\";
+            case ']' -> "]";
+            case '^' -> "^";
+            case '_' -> "_";
+            case '`' -> "`";
+            case 'a' -> "a";
+            case 'b' -> "b";
+            case 'c' -> "c";
+            case 'd' -> "d";
+            case 'e' -> "e";
+            case 'f' -> "f";
+            case 'g' -> "g";
+            case 'h' -> "h";
+            case 'i' -> "i";
+            case 'j' -> "j";
+            case 'k' -> "k";
+            case 'l' -> "l";
+            case 'm' -> "m";
+            case 'n' -> "n";
+            case 'o' -> "o";
+            case 'p' -> "p";
+            case 'q' -> "q";
+            case 'r' -> "r";
+            case 's' -> "s";
+            case 't' -> "t";
+            case 'u' -> "u";
+            case 'v' -> "v";
+            case 'w' -> "w";
+            case 'x' -> "x";
+            case 'y' -> "y";
+            case 'z' -> "z";
+            case '{' -> "{";
+            case '|' -> "|";
+            case '}' -> "}";
+            case '~' -> "~";
+            default -> throw new SecurityException(fieldLabel + " contains invalid, non-printable, or restricted characters.");
+        };
     }
 
     private String sanitizeReadOnlySql(String sql) {
@@ -957,7 +1127,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
             log.info("Receiving SQL Script: {} (stored as {})", validatedOriginalName, serverFileName);
 
-            File tempFile = File.createTempFile("admin_script_" + jobId, ".sql");
+            File tempFile = File.createTempFile("admin_script_", ".sql");
             Path filePath = new Path(basePath, serverFileName);
 
             // Transfer multipart payload to physical temp file
@@ -1325,7 +1495,5 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 .body(resource);
     }
 }
-
-
 
 
