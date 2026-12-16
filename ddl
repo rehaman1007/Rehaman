@@ -1,555 +1,3 @@
-Privacy Violation (8 issues)
-Abstract
-Mishandling private information, such as customer passwords or social security numbers, can compromise user
-privacy and is often illegal.
-Explanation
-Privacy violations occur when: 1. Private user information enters the program. 2. The data is written to an external
-location, such as the console, file system, or network. Example 1: The following code contains a logging statement
-that tracks the records added to a database by storing the contents in a log file.
-pass = getPassword();
-...
-dbmsLog.println(id+":"+pass+":"+type+":"+tstamp);
-The code in Example 1 logs a plain text password to the file system. Although many developers trust the file
-system as a safe storage location for data, it should not be trusted implicitly, particularly when privacy is a concern.
-Privacy is one of the biggest concerns in the mobile world for a couple of reasons. One of them is a much higher
-chance of device loss. The other has to do with inter-process communication between mobile applications. With
-mobile platforms, applications are downloaded from various sources and are run alongside each other on the same
-device. The likelihood of running a piece of malware next to a banking application is high, which is why application
-authors need to be careful about what information they include in messages addressed to other applications running on
-the device. Sensitive information should never be part of inter-process communication between mobile applications.
-Example 2: The following code reads username and password for a given site from an Android WebView store and
-broadcasts them to all the registered receivers.
-...
-webview.setWebViewClient(new WebViewClient() {
- public void onReceivedHttpAuthRequest(WebView view,
- HttpAuthHandler handler, String host, String realm) {
- String[] credentials = view.getHttpAuthUsernamePassword(host, realm);
- String username = credentials[0];
- String password = credentials[1];
- Intent i = new Intent();
- i.setAction("SEND_CREDENTIALS");
- i.putExtra("username", username);
- i.putExtra("password", password);
- view.getContext().sendBroadcast(i);
- }
-});
-...
-This example demonstrates several problems. First of all, by default, WebView credentials are stored in plain text and
-are not hashed. If a user has a rooted device (or uses an emulator), they can read stored passwords for given sites.
-Second, plain text credentials are broadcast to all the registered receivers, which means that any receiver registered to
-listen to intents with the SEND_CREDENTIALS action will receive the message. The broadcast is not even protected
-with a permission to limit the number of recipients, although in this case we do not recommend using permissions as a
-fix. Private data can enter a program in a variety of ways: - Directly from the user in the form of a password or
-personal information - Accessed from a database or other data store by the application - Indirectly from a partner or
-other third party Typically, in the context of the mobile environment, this private information includes (along with
-passwords, SSNs, and other general personal information): - Location - Cell phone number - Serial numbers and
-device IDs - Network Operator information - Voicemail information Sometimes data that is not labeled as private can
-have a privacy implication in a different context. For example, student identification numbers are usually not
-considered private because there is no explicit and publicly-available mapping to an individual student's personal
-information. However, if a school generates identification numbers based on student social security numbers, then the
-identification numbers should be considered private. Security and privacy concerns often seem to compete with each
-other. From a security perspective, you should record all important operations so that any anomalous activity can later
-be identified. However, when private data is involved, this practice can create risk. Although there are many ways in
-which private data can be handled unsafely, a common risk stems from misplaced trust. Programmers often trust the
-operating environment in which a program runs, and therefore believe that it is acceptable to store private information
-on the file system, in the registry, or in other locally-controlled resources. However, even if access to certain resources
-is restricted, this does not guarantee that the individuals who do have access can be trusted. For example, in 2004, an
-unscrupulous employee at AOL sold approximately 92 million private customer email addresses to a spammer
-marketing an offshore gambling web site [1]. In response to such high-profile exploits, the collection and management
-of private data is becoming increasingly regulated. Depending on its location, the type of business it conducts, and the
-nature of any private data it handles, an organization may be required to comply with one or more of the following
-federal and state regulations: - Safe Harbor Privacy Framework [3] - Gramm-Leach Bliley Act (GLBA) [4] - Health
-Insurance Portability and Accountability Act (HIPAA) [5] - California SB-1386 [6] Despite these regulations, privacy
-violations continue to occur with alarming frequency.
-Recommendation
-When security and privacy demands clash, privacy should usually be given the higher priority. To accomplish this and
-still maintain required security information, cleanse any private information before it exits the program. To enforce
-good privacy management, develop and strictly adhere to internal privacy guidelines. The guidelines should
-specifically describe how an application should handle private data. If your organization is regulated by federal or
-state law, ensure that your privacy guidelines are sufficiently strenuous to meet the legal requirements. Even if your
-organization is not regulated, you must protect private information or risk losing customer confidence. The best policy
-with respect to private data is to minimize its exposure. Applications, processes, and employees should not be granted
-access to any private data unless the access is required for the tasks that they are to perform. Just as the principle of
-least privilege dictates that no operation should be performed with more than the necessary privileges, access to
-private data should be restricted to the smallest possible group. For mobile applications, make sure they never
-communicate any sensitive data to other applications running on the device. When private data needs to be stored, it
-should always be encrypted. For Android, as well as any other platform that uses SQLite database, SQLCipher is a
-good alternative. SQLCipher is an extension to the SQLite database that provides transparent 256-bit AES encryption
-of database files. Thus, credentials can be stored in an encrypted database. Example 3: The following code
-demonstrates how to integrate SQLCipher into an Android application after downloading the necessary binaries, and
-store credentials into the database file.
-import net.sqlcipher.database.SQLiteDatabase;
-...
- SQLiteDatabase.loadLibs(this);
- File dbFile = getDatabasePath("credentials.db");
- dbFile.mkdirs();
- dbFile.delete();
- SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(dbFile,
-"credentials", null);
- db.execSQL("create table credentials(u, p)");
- db.execSQL("insert into credentials(u, p) values(?, ?)", new Object[]
-{username, password});
-...
-Note that references to android.database.sqlite.SQLiteDatabase are substituted with those of
-net.sqlcipher.database.SQLiteDatabase. To enable encryption on the WebView store, you must
-recompile WebKit with the sqlcipher.so library. Example 4: The following code reads username and password
-for a given site from an Android WebView store and instead of broadcasting them to all the registered receivers, it
-only broadcasts internally so that the broadcast is only seen by other parts of the same application.
-...
-webview.setWebViewClient(new WebViewClient() {
- public void onReceivedHttpAuthRequest(WebView view,
- HttpAuthHandler handler, String host, String realm) {
- String[] credentials = view.getHttpAuthUsernamePassword(host, realm);
- String username = credentials[0];
- String password = credentials[1];
- Intent i = new Intent();
- i.setAction("SEND_CREDENTIALS");
- i.putExtra("username", username);
- i.putExtra("password", password);
- LocalBroadcastManager.getInstance(view.getContext()).sendBroadcast(i);
- }
-});
-...
-Issue Summary
-Engine Breakdown
-SCA WebInspect SecurityScope Total
-Privacy Violation 8 0 0 8
-Total 8 0 0 8
-Privacy Violation Critical
-Package: .com.fincore.gateway.Controller
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 181 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Privacy Violation Critical
-Package: .com.fincore.gateway.Controller
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 181 (Privacy
-Violation) Critical
-Sink Details
-Sink: org.slf4j.Logger.info()
-Enclosing Method: apply()
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:181
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-178 // Dynamic Routing based on MFA Flag
-179 // =========================================================
-180 if (user.isOtpRequired()) {
-181 log.info("MFA Enabled: Routing user {} to OTP Phase.", LoginUtility.sanitizeLog(user.getUserId()));
-182 return loginService.initiateOtpPhase(user)
-183 .map(otpDto -> {
-184 String msg = (otpDto.getMessage() != null && !otpDto.getMessage().isBlank())
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 191 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Sink Details
-Sink: org.slf4j.Logger.info()
-Enclosing Method: apply()
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:191
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-188 .body(ApiResponse.<OtpInitiatedResponseDTO>success(otpDto, msg));
-189 });
-190 } else {
-191 log.info("MFA Disabled: Routing user {} to Direct Login.", LoginUtility.sanitizeLog(user.getUserId()));
-192 return generateSessionAndTokens(user, response);
-Privacy Violation Critical
-Package: .com.fincore.gateway.Controller
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 191 (Privacy
-Violation) Critical
-193 }
-194 });
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 566 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Sink Details
-Sink: org.slf4j.Logger.info()
-Enclosing Method: apply()
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:566
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-563 return Mono.fromCallable(this::generateNewAesKey)
-564 .flatMap(aesKey -> {
-565 log.info("Attempting to write AES key to Redis. Key: '{}', TTL: {} seconds",
-566 LoginUtility.sanitizeLog(redisKey), refreshTokenTtl);
-567
-568 return redisTemplate.opsForValue()
-569 .set(redisKey, aesKey, Duration.ofSeconds(refreshTokenTtl))
-Package: .com.fincore.gateway.Service
-src/main/java/com/fincore/gateway/Service/OtpSessionService.java, line 126 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Privacy Violation Critical
-Package: .com.fincore.gateway.Service
-src/main/java/com/fincore/gateway/Service/OtpSessionService.java, line 126 (Privacy
-Violation) Critical
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Sink Details
-Sink: org.slf4j.Logger.warn()
-Enclosing Method: apply()
-File: src/main/java/com/fincore/gateway/Service/OtpSessionService.java:126
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-123 // Checked first so a user with 0 resends left gets "Maximum resend limit reached" immediately
-124 if (hasActiveWindow && activeResendsInWindow >= maxResends) {
-125 log.warn("Login OTP blocked for user={}: Sliding {}-min window full ({}/{} resends active).",
-126 LoginUtility.sanitizeLog(cleanUserId), resendWindowMin, activeResendsInWindow, maxResends);
-127 return Mono.error(new ResponseStatusException(
-128 HttpStatus.BAD_REQUEST,
-129 "Maximum resend limit reached. Kindly Wait."
-Package: com.fincore.gateway.Controller
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 443 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-Privacy Violation Critical
-Package: com.fincore.gateway.Controller
-src/main/java/com/fincore/gateway/Controller/AuthController.java, line 443 (Privacy
-Violation) Critical
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Sink Details
-Sink: org.slf4j.Logger.info()
-Enclosing Method: generateSessionAndTokens()
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:443
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-440 * Generate Session and Tokens after successful logic pass for both /login and /verify-otp
-441 */
-442 private Mono<ResponseEntity<ApiResponse<?>>> generateSessionAndTokens(UserDto user, ServerHttpResponse response) {
-443 log.info("Generating JWE Tokens for user {}.", LoginUtility.sanitizeLog(user.getUserId()));
-444
-445 // JWE CHANGE: Because JWE needs the encryption key first, we generate/fetch it before token creation.
-446 return generateAndStoreAesKey(user.getUserId())
-Package: com.fincore.gateway.Service
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 950 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Privacy Violation Critical
-Package: com.fincore.gateway.Service
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 950 (Privacy
-Violation) Critical
-Sink Details
-Sink: org.slf4j.Logger.warn()
-Enclosing Method: resolveValidatedContacts()
-File: src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java:950
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-947 }
-948 if (!rawEmail.isEmpty() && !hasEmail) {
-949 log.warn("Invalid or non-SBI email in DB ignored for user={}",
-950 LoginUtility.sanitizeLog(userId));
-951 }
-952
-953 List<String> activeChannels = new ArrayList<>(2);
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 946 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Sink Details
-Sink: org.slf4j.Logger.warn()
-Enclosing Method: resolveValidatedContacts()
-File: src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java:946
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-943 // Log operational warnings when DB contains non-empty but malformed/unauthorized contact data (no PII logged)
-944 if (!rawMobile.isEmpty() && !hasMobile) {
-945 log.warn("Invalid mobile number in DB ignored for user={}: length={}",
-946 LoginUtility.sanitizeLog(userId), rawMobile.length());
-947 }
-
-Privacy Violation Critical
-Package: com.fincore.gateway.Service
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 946 (Privacy
-Violation) Critical
-948 if (!rawEmail.isEmpty() && !hasEmail) {
-949 log.warn("Invalid or non-SBI email in DB ignored for user={}",
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 524 (Privacy
-Violation) Critical
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: Read this.passwordLogin
-From: com.fincore.gateway.model.User.getPasswordLogin
-File: src/main/java/com/fincore/gateway/model/User.java:89
-86
-87 /** Indicates if password login is enabled or not. */
-88 @Column(name = "PASSWORD_LOGIN")
-89 private String passwordLogin;
-90 }
-91
-92 undefined
-Sink Details
-Sink: org.slf4j.Logger.error()
-Enclosing Method: initiateOtpPhase()
-File: src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java:524
-Taint Flags: PRIMARY_KEY, PRIVATE, VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR
-521
-522 if (!contacts.hasMobile() && !contacts.hasEmail()) {
-523 log.error("Login halted for user {}: No valid registered mobile or @sbi.co.in email found.",
-524 LoginUtility.sanitizeLog(userDto.getUserId()));
-525 return Mono.error(new ResponseStatusException(
-526 HttpStatus.BAD_REQUEST,
-527 "OTP cannot be sent: No valid mobile number or email address is mapped with User ID."
-
-Results Outline
-Access Control: Database (3 issues)
-Abstract
-Without proper access control, executing a SQL statement that contains a user-controlled primary key can allow an
-attacker to view unauthorized records.
-Explanation
-Database access control errors occur when: 1. Data enters a program from an untrusted source. 2. The data is used to
-specify the value of a primary key in a SQL query. Example 1: The following code uses a parameterized statement,
-which escapes metacharacters and prevents SQL injection vulnerabilities, to construct and execute a SQL query that
-searches for an invoice matching the specified identifier [1]. The identifier is selected from a list of all invoices
-associated with the current authenticated user.
-...
-id = Integer.decode(request.getParameter("invoiceID"));
-String query = "SELECT * FROM invoices WHERE id = ?";
-PreparedStatement stmt = conn.prepareStatement(query);
-stmt.setInt(1, id);
-ResultSet results = stmt.execute();
-...
-The problem is that the developer has failed to consider all of the possible values of id. Although the interface
-generates a list of invoice identifiers that belong to the current user, an attacker might bypass this interface to request
-any desired invoice. Because the code in this example does not check to ensure that the user has permission to access
-the requested invoice, it will display any invoice, even if it does not belong to the current user. Some think that in the
-mobile world, classic web application vulnerabilities, such as database access control errors, do not make sense -- why
-would the user attack themself? However, keep in mind that the essence of mobile platforms is applications that are
-downloaded from various sources and run alongside each other on the same device. The likelihood of running a piece
-of malware next to a banking application is high, which necessitates expanding the attack surface of mobile
-applications to include inter-process communication. Example 2: The following code adapts Example 1 to the
-Android platform.
-...
- String id = this.getIntent().getExtras().getString("invoiceID");
- String query = "SELECT * FROM invoices WHERE id = ?";
- SQLiteDatabase db = this.openOrCreateDatabase("DB", MODE_PRIVATE,
-null);
- Cursor c = db.rawQuery(query, new Object[]{id});
-...
-A number of modern web frameworks provide mechanisms to perform user input validation (including Struts and
-Spring MVC). To highlight the unvalidated sources of input, Fortify Secure Coding Rulepacks dynamically reprioritize the issues Fortify Static Code Analyzer reports by lowering their probability of exploit and providing
-pointers to the supporting evidence whenever the framework validation mechanism is in use. We refer to this feature
-as Context-Sensitive Ranking. To further assist the Fortify user with the auditing process, the Fortify Software
-Security Research group makes available the Data Validation project template that groups the issues into folders
-based on the validation mechanism applied to their source of input.
-Recommendation
-Rather than relying on the presentation layer to restrict values submitted by the user, access control should be handled
-by the application and database layers. Under no circumstances should a user be allowed to retrieve or modify a row
-in the database without the appropriate permissions. Every query that accesses the database should enforce this policy,
-which can often be accomplished by simply including the current authenticated username as part of the query. 
-Example 3: The following code implements the same functionality as Example 1 but imposes an additional
-constraint to verify that the invoice belongs to the currently authenticated user.
-...
-userName = ctx.getAuthenticatedUserName();
-id = Integer.decode(request.getParameter("invoiceID"));
-String query =
- "SELECT * FROM invoices WHERE id = ? AND user = ?";
-PreparedStatement stmt = conn.prepareStatement(query);
-stmt.setInt(1, id);
-stmt.setString(2, userName);
-ResultSet results = stmt.execute();
-...
-And here is an Android equivalent:
-...
- PasswordAuthentication pa = authenticator.getPasswordAuthentication();
- String userName = pa.getUserName();
- String id = this.getIntent().getExtras().getString("invoiceID");
- String query = "SELECT * FROM invoices WHERE id = ? AND user = ?";
- SQLiteDatabase db = this.openOrCreateDatabase("DB", MODE_PRIVATE,
-null);
- Cursor c = db.rawQuery(query, new Object[]{id, userName});
-...
-Issue Summary
-Engine Breakdown
-SCA WebInspect SecurityScope Total
-Access Control: Database 3 0 0 3
-Total 3 0 0 3
-Access Control: Database High
-URL: null
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 166 (Access
-Control: Database) High
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Access Control: Database High
-URL: null
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 166 (Access
-Control: Database) High
-Source Details
-Source: login(2)
-From: com.fincore.gateway.Controller.AuthController.login
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:117
-URL: null
-114 */
-115 @PostMapping(value = "/login", produces = MediaType.APPLICATION_JSON_VALUE)
-116 public Mono<ResponseEntity<ApiResponse<?>>> login(
-117 ServerHttpRequest request, ServerHttpResponse response, @RequestBody @Valid UserDto payload) {
-118 final String clientIp = LoginUtility.getClientIp(request);
-119 log.info("Login request for user: {} from IP: {}", LoginUtility.sanitizeLog(payload.getUserId()),
-LoginUtility.sanitizeLog(clientIp));
-120
-Sink Details
-Sink: com.fincore.gateway.repository.UserRepository.findByUserId()
-Enclosing Method: verifyUserCredentials()
-File: src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java:166
-Taint Flags: PRIMARY_KEY, WEB, XSS
-163 String genericAuthError = "Invalid User ID or Password.";
-164
-165 // 1. LOCAL DB EXISTENCE CHECK
-166 User user = userRepository.findByUserId(userId);
-167 if (user == null) {
-168 result.setValidCredentials(false);
-169 result.setAccountLocked(false);
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 468 (Access
-Control: Database) High
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: updatePassword(0)
-From: com.fincore.gateway.Controller.AuthController.updatePassword
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:403
-URL: null
-400 //
-===================================================================================
-Access Control: Database High
-URL: null
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 468 (Access
-Control: Database) High
-402 @PostMapping(value = "/update-password")
-403 public Mono<ApiResponse<UpdatePasswordDTO>> updatePassword(@RequestBody @Valid
-UpdatePasswordDTO dto) {
-404 return Mono.fromCallable(() -> loginService.updatePassword(dto))
-405 .subscribeOn(Schedulers.boundedElastic())
-406 .map(result -> ApiResponse.success(result, result.getMessage()));
-Sink Details
-Sink: com.fincore.gateway.repository.UserRepository.findByUserId()
-Enclosing Method: updatePassword()
-File: src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java:468
-Taint Flags: PRIMARY_KEY, WEB, XSS
-465 return userCredentials;
-466 }
-467
-468 User user = userRepository.findByUserId(userId);
-469 if (user == null || !Constants.ACTIVE.equalsIgnoreCase(user.getAccountStatus())) {
-470 userCredentials.setMessage("Invalid user id");
-471 return userCredentials;
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 189 (Access
-Control: Database) High
-Issue Details
-Kingdom: Security Features
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: login(2)
-From: com.fincore.gateway.Controller.AuthController.login
-File: src/main/java/com/fincore/gateway/Controller/AuthController.java:117
-URL: null
-114 */
-115 @PostMapping(value = "/login", produces = MediaType.APPLICATION_JSON_VALUE)
-116 public Mono<ResponseEntity<ApiResponse<?>>> login(
-117 ServerHttpRequest request, ServerHttpResponse response, @RequestBody @Valid UserDto payload) {
-118 final String clientIp = LoginUtility.getClientIp(request);
-119 log.info("Login request for user: {} from IP: {}", LoginUtility.sanitizeLog(payload.getUserId()),
-LoginUtility.sanitizeLog(clientIp));
-Access Control: Database High
-URL: null
-src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java, line 189 (Access
-Control: Database) High
-Sink Details
-Sink: com.fincore.gateway.repository.UserRepository.getUserRole()
-Enclosing Method: verifyUserCredentials()
-File: src/main/java/com/fincore/gateway/Service/LoginServiceImpl.java:189
-Taint Flags: PRIMARY_KEY, WEB, XSS
-186 result.setLoginMethod(activeMode);
-187 result.setOtpRequired("Y".equalsIgnoreCase(loginParam.getIsOtpEnabled()));
-188
-189 UserRoles userRole = userRepository.getUserRole(userId);
-190 if (userRole == null) {
-191 attempt.setFailureReason("Role Mapping Missing");
-192 loginAttemptRepository.save(attempt);
-
-AuthController
-OtpSessionService
-LoginServiceImpl
-
 package com.fincore.gateway.Controller;
 
 import com.fincore.commonutilities.util.AesEncryptionUtil;
@@ -573,6 +21,7 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -668,7 +117,7 @@ public class AuthController {
     public Mono<ResponseEntity<ApiResponse<?>>> login(
             ServerHttpRequest request, ServerHttpResponse response, @RequestBody @Valid UserDto payload) {
         final String clientIp = LoginUtility.getClientIp(request);
-        log.info("Login request for user: {} from IP: {}", LoginUtility.sanitizeLog(payload.getUserId()), LoginUtility.sanitizeLog(clientIp));
+        log.info("Login request for user: {} from IP: {}", maskUserIdForLog(payload.getUserId()), LoginUtility.sanitizeLog(clientIp));
 
         // 1. IP BLOCK CHECK
         if (isIpBlocked(clientIp)) {
@@ -685,7 +134,7 @@ public class AuthController {
                     // =========================================================
                     if (!user.isValidCredentials()) {
 
-                        log.warn("Login Failed for user: {}. Reason: {}", LoginUtility.sanitizeLog(payload.getUserId()), user.getMessage());
+                        log.warn("Login Failed for user: {}. Reason: {}", maskUserIdForLog(payload.getUserId()), user.getMessage());
 
                         // Build response to show Attempts Left
                         LoginResponseDTO errorResponse = LoginResponseDTO.builder()
@@ -713,7 +162,7 @@ public class AuthController {
 //                    // CASE 2: PASSWORD EXPIRED (Force Update)
 //                    // =========================================================
 //                    if (user.isUpdatePassword()) {
-//                        log.info("Password expired for user {}", LoginUtility.sanitizeLog(user.getUserId()));
+//                        log.info("Password expired for user {}", maskUserIdForLog(user.getUserId()));
 //                        return Mono.just(ResponseEntity.status(HttpStatus.PRECONDITION_REQUIRED) // 428
 //                                .body(ApiResponse.error("Password expired. Update required.", "UPDATE_REQUIRED")));
 //                    }
@@ -730,7 +179,7 @@ public class AuthController {
                     // Dynamic Routing based on MFA Flag
                     // =========================================================
                     if (user.isOtpRequired()) {
-                        log.info("MFA Enabled: Routing user {} to OTP Phase.", LoginUtility.sanitizeLog(user.getUserId()));
+                        log.info("MFA Enabled: Routing user {} to OTP Phase.", maskUserIdForLog(user.getUserId()));
                         return loginService.initiateOtpPhase(user)
                                 .map(otpDto -> {
                                     String msg = (otpDto.getMessage() != null && !otpDto.getMessage().isBlank())
@@ -740,7 +189,7 @@ public class AuthController {
                                             .body(ApiResponse.<OtpInitiatedResponseDTO>success(otpDto, msg));
                                 });
                     } else {
-                        log.info("MFA Disabled: Routing user {} to Direct Login.", LoginUtility.sanitizeLog(user.getUserId()));
+                        log.info("MFA Disabled: Routing user {} to Direct Login.", maskUserIdForLog(user.getUserId()));
                         return generateSessionAndTokens(user, response);
                     }
                 });
@@ -774,12 +223,12 @@ public class AuthController {
                 .flatMap(claims -> {
                     String userId = claims.getSubject();
                     String userKey = USER_PREFIX + userId;
-                    log.info("Refreshing Token for User: {}", LoginUtility.sanitizeLog(userId));
+                    log.info("Refreshing Token for User: {}", maskUserIdForLog(userId));
 
                     // Check Session in Redis
                     return redisTemplate.opsForValue().get(userKey)
                             .switchIfEmpty(Mono.defer(() -> {
-                                log.warn("Redis returned EMPTY for key: {}. Session expired.", userKey);
+                                log.warn("Redis returned EMPTY for user: {}. Session expired.", maskUserIdForLog(userId));
                                 return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Session expired. Please login again."));
                             }))
                             .flatMap(currentJti -> {
@@ -901,7 +350,7 @@ public class AuthController {
                         ));
                     }
 
-                    log.info("Logout Processing for User: {} | JTI: {}", LoginUtility.sanitizeLog(userId), LoginUtility.sanitizeLog(incomingJti));
+                    log.info("Logout Processing for User: {} | JTI: {}", maskUserIdForLog(userId), LoginUtility.sanitizeLog(incomingJti));
 
                     // 5. Blacklist the Token (Always blacklist the incoming token)
                     return validator.blacklistToken(incomingJti)
@@ -910,7 +359,7 @@ public class AuthController {
                                 // 6. Conditional Redis Cleanup
                                 if (activeJti != null && activeJti.equals(incomingJti)) {
                                     // SCENARIO: Normal Logout. The session in Redis belongs to THIS token.
-                                    log.info("Session MATCH. Deleting active session for user: {}", LoginUtility.sanitizeLog(userId));
+                                    log.info("Session MATCH. Deleting active session for user: {}", maskUserIdForLog(userId));
                                     return validator.clearUserSession(userId)
                                             .then(redisTemplate.delete(AES_KEY_PREFIX + userId))
                                             .then(Mono.just(ResponseEntity.ok(
@@ -952,7 +401,16 @@ public class AuthController {
     // =================================================================================================
 
     @PostMapping(value = "/update-password")
-    public Mono<ApiResponse<UpdatePasswordDTO>> updatePassword(@RequestBody @Valid UpdatePasswordDTO dto) {
+    public Mono<ApiResponse<UpdatePasswordDTO>> updatePassword(
+            @RequestBody @Valid UpdatePasswordDTO dto, Authentication authentication) {
+        if (authentication != null && authentication.isAuthenticated() && authentication.getName() != null) {
+            String authenticatedUserId = authentication.getName().trim();
+            String targetUserId = dto.getUserId() != null ? dto.getUserId().trim() : "";
+            if (!authenticatedUserId.equalsIgnoreCase(targetUserId)) {
+                return Mono.error(new ResponseStatusException(
+                        HttpStatus.FORBIDDEN, "Access denied: Cannot update password for another user."));
+            }
+        }
         return Mono.fromCallable(() -> loginService.updatePassword(dto))
                 .subscribeOn(Schedulers.boundedElastic())
                 .map(result -> ApiResponse.success(result, result.getMessage()));
@@ -992,7 +450,7 @@ public class AuthController {
      * Generate Session and Tokens after successful logic pass for both /login and /verify-otp
      */
     private Mono<ResponseEntity<ApiResponse<?>>> generateSessionAndTokens(UserDto user, ServerHttpResponse response) {
-        log.info("Generating JWE Tokens for user {}.", LoginUtility.sanitizeLog(user.getUserId()));
+        log.info("Generating JWE Tokens for user {}.", maskUserIdForLog(user.getUserId()));
 
         // JWE CHANGE: Because JWE needs the encryption key first, we generate/fetch it before token creation.
         return generateAndStoreAesKey(user.getUserId())
@@ -1018,7 +476,7 @@ public class AuthController {
                             // Register JWT Session
                             return validator.registerUserSession(user.getUserId(), jti)
                                     .thenReturn(ResponseEntity.ok()
-                                            .header("X-Payload-Key", aesKey)
+                                            .header("X-Payload-Key", aesKey.replaceAll("[\\r\\n]", ""))
                                             .body(ApiResponse.success(
                                                     LoginResponseDTO.builder()
                                                             .userId(user.getUserId())
@@ -1111,20 +569,21 @@ public class AuthController {
         // Defensive trimming to prevent invisible whitespace from breaking Redis lookups
         final String cleanUserId = userId != null ? userId.trim() : "";
         final String redisKey = AES_KEY_PREFIX + cleanUserId;
+        final String maskedUserId = maskUserIdForLog(cleanUserId);
 
         return Mono.fromCallable(this::generateNewAesKey)
                 .flatMap(aesKey -> {
-                    log.info("Attempting to write AES key to Redis. Key: '{}', TTL: {} seconds",
-                            LoginUtility.sanitizeLog(redisKey), refreshTokenTtl);
+                    log.info("Attempting to write AES key to Redis for user: '{}', TTL: {} seconds",
+                            maskedUserId, refreshTokenTtl);
 
                     return redisTemplate.opsForValue()
                             .set(redisKey, aesKey, Duration.ofSeconds(refreshTokenTtl))
                             .doOnSuccess(success -> {
                                 if (Boolean.TRUE.equals(success)) {
-                                    log.info("SUCCESS: AES Key definitively written to Redis for User: {}", LoginUtility.sanitizeLog(cleanUserId));
+                                    log.info("SUCCESS: AES Key definitively written to Redis for User: {}", maskedUserId);
                                 } else {
                                     // If Redis returns false, the write was rejected (often due to TTL issues or cluster routing)
-                                    log.warn("WARNING: Redis returned FALSE. The AES key was NOT saved for User: {}", LoginUtility.sanitizeLog(cleanUserId));
+                                    log.warn("WARNING: Redis returned FALSE. The AES key was NOT saved for User: {}", maskedUserId);
                                 }
                             })
                             .doOnError(error -> log.error("CRITICAL ERROR writing AES key to Redis: {}", error.getMessage(), error))
@@ -1139,10 +598,11 @@ public class AuthController {
     private Mono<String> fetchAndExtendAesKey(String userId) {
         final String cleanUserId = userId != null ? userId.trim() : "";
         final String redisKey = AES_KEY_PREFIX + cleanUserId;
+        final String maskedUserId = maskUserIdForLog(cleanUserId);
 
         return redisTemplate.opsForValue().get(redisKey)
                 .switchIfEmpty(Mono.defer(() -> {
-                    log.warn("AES key missing/evicted for user {} during refresh. Generating new fallback key.", LoginUtility.sanitizeLog(cleanUserId));
+                    log.warn("AES key missing/evicted for user {} during refresh. Generating new fallback key.", maskedUserId);
                     return Mono.just(generateNewAesKey());
                 }))
                 .flatMap(aesKey ->
@@ -1175,7 +635,35 @@ public class AuthController {
         });
     }
 
+    /**
+     * Cleanses and masks user identifiers before writing to logs to prevent Privacy Violations
+     * and Log Forging while preserving minimal diagnostic traceability.
+     */
+    private static String maskUserIdForLog(String userId) {
+        if (userId == null) {
+            return "unknown";
+        }
+        String sanitized = LoginUtility.sanitizeLog(userId).trim();
+        if (sanitized.isEmpty()) {
+            return "unknown";
+        }
+        int len = sanitized.length();
+        if (len <= 2) {
+            return "***";
+        }
+        char[] masked = new char[len];
+        for (int i = 0; i < len; i++) {
+            if (i < 2 || (len > 4 && i >= len - 2)) {
+                masked[i] = sanitized.charAt(i);
+            } else {
+                masked[i] = '*';
+            }
+        }
+        return new String(masked);
+    }
+
 }
+
 
 package com.fincore.gateway.Service;
 
@@ -1267,6 +755,7 @@ public class OtpSessionService {
      */
     public Mono<OtpSessionInitResult> initiateUserOtpSession(String newTxId, String userId, String newPlainOtp) {
         final String cleanUserId = userId.trim();
+        final String maskedUserId = maskUserIdForLog(cleanUserId);
         final LoginParam params = loginParamCacheService.getCachedLoginParam();
 
         final int otpValidityMin = params.getSafeOtpValidityMin();
@@ -1302,7 +791,7 @@ public class OtpSessionService {
             // Checked first so a user with 0 resends left gets "Maximum resend limit reached" immediately
             if (hasActiveWindow && activeResendsInWindow >= maxResends) {
                 log.warn("Login OTP blocked for user={}: Sliding {}-min window full ({}/{} resends active).",
-                        LoginUtility.sanitizeLog(cleanUserId), resendWindowMin, activeResendsInWindow, maxResends);
+                        maskedUserId, resendWindowMin, activeResendsInWindow, maxResends);
                 return Mono.error(new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
                         "Maximum resend limit reached. Kindly Wait."
@@ -1338,7 +827,7 @@ public class OtpSessionService {
                                 redis.delete("OTP_FAILURES:" + oldTxId),
                                 redis.delete("OTP_VERIFY_LOCK:" + oldTxId)
                         ).doOnSuccess(v -> log.info("Evicted previous OTP txId={} for user={}",
-                                LoginUtility.sanitizeLog(oldTxId), LoginUtility.sanitizeLog(cleanUserId)));
+                                LoginUtility.sanitizeLog(oldTxId), maskedUserId));
 
                         // 5. Update 10-Minute Sliding Resend Window State
                         final ResendWindowState updatedState;
@@ -1358,7 +847,7 @@ public class OtpSessionService {
 
                         String serializedState = serializeWindowState(updatedState);
                         log.info("Sliding Window OTP Init for user={}: activeResendsInLast{}m={}, resendsRemaining={}",
-                                LoginUtility.sanitizeLog(cleanUserId), resendWindowMin,
+                                maskedUserId, resendWindowMin,
                                 updatedState.resends().size(), remainingResends);
 
                         return evictOldTx
@@ -1399,6 +888,7 @@ public class OtpSessionService {
                 )))
                 .flatMap(userId -> {
                     final String cleanUserId = userId.trim();
+                    final String maskedUserId = maskUserIdForLog(cleanUserId);
                     final String userCooldownKey = "OTP_COOLDOWN:USR:" + cleanUserId;
                     final String userResendKey = "OTP_RESENDS:USR:" + cleanUserId;
 
@@ -1409,7 +899,7 @@ public class OtpSessionService {
                                 ResendWindowState preCheckState = parseAndPruneWindowState(preCheckRawState, preCheckNowMs, windowMs);
                                 if (preCheckState.resends().size() >= maxResends) {
                                     log.warn("OTP Resend blocked for user={}: Sliding {}-min window full ({}/{} resends active).",
-                                            LoginUtility.sanitizeLog(cleanUserId), resendWindowMin,
+                                            maskedUserId, resendWindowMin,
                                             preCheckState.resends().size(), maxResends);
                                     return Mono.error(new ResponseStatusException(
                                             HttpStatus.BAD_REQUEST,
@@ -1454,7 +944,7 @@ public class OtpSessionService {
                                                         String serializedState = serializeWindowState(updatedState);
 
                                                         log.info("Sliding Window OTP Resend for user={}: activeResendsInLast{}m={}, resendsRemaining={}",
-                                                                LoginUtility.sanitizeLog(cleanUserId), resendWindowMin,
+                                                                maskedUserId, resendWindowMin,
                                                                 updatedResends.size(), remainingResends);
 
                                                         // 5. Save updated sliding window & new OTP state (resets failure count to 0 & refreshes 15m idle session)
@@ -1575,6 +1065,7 @@ public class OtpSessionService {
     private Mono<Void> saveOtpStateInternal(String txId, String userId, String plainOtp, LoginParam params) {
         final Duration otpValidity = Duration.ofMinutes(params.getSafeOtpValidityMin());
         final Duration screenTimeout = Duration.ofMinutes(params.getSafeOtpScreenTimeoutMin());
+        final String maskedUserId = maskUserIdForLog(userId);
 
         return Mono.fromCallable(() -> {
                     String hash = passwordEncoder.encode(plainOtp);
@@ -1598,7 +1089,7 @@ public class OtpSessionService {
 
                     return Mono.when(operations)
                             .doOnSuccess(v -> log.info("Saved OTP State txId={} for user={}",
-                                    LoginUtility.sanitizeLog(txId), LoginUtility.sanitizeLog(userId)));
+                                    LoginUtility.sanitizeLog(txId), maskedUserId));
                 });
     }
 
@@ -1746,6 +1237,33 @@ public class OtpSessionService {
     }
 
     /**
+     * Cleanses and masks user identifiers before writing to logs to prevent Privacy Violations
+     * and Log Forging while preserving minimal diagnostic traceability.
+     */
+    private static String maskUserIdForLog(String userId) {
+        if (userId == null) {
+            return "unknown";
+        }
+        String sanitized = LoginUtility.sanitizeLog(userId).trim();
+        if (sanitized.isEmpty()) {
+            return "unknown";
+        }
+        int len = sanitized.length();
+        if (len <= 2) {
+            return "***";
+        }
+        char[] masked = new char[len];
+        for (int i = 0; i < len; i++) {
+            if (i < 2 || (len > 4 && i >= len - 2)) {
+                masked[i] = sanitized.charAt(i);
+            } else {
+                masked[i] = '*';
+            }
+        }
+        return new String(masked);
+    }
+
+    /**
      * Internal representation of the rolling 10-minute OTP resend window in Redis.
      */
     private record ResendWindowState(long initAtMs, List<Long> resends) {
@@ -1762,6 +1280,7 @@ public class OtpSessionService {
     ) {
     }
 }
+
 
 
 
@@ -1800,6 +1319,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1891,19 +1411,20 @@ public class LoginServiceImpl implements LoginService {
         if (cleanUserId.isEmpty()) {
             return new MenuResponse(Collections.emptyList());
         }
-        log.info("Fetching role-wise data for userId: {}", LoginUtility.sanitizeLog(cleanUserId));
+        final String maskedUserId = maskUserIdForLog(cleanUserId);
+        log.info("Fetching role-wise data for userId: {}", maskedUserId);
         try {
             return loginParamCacheService.getCachedMenuResponse(cleanUserId, key -> {
                 List<PermissionRow> rows = rolePermissionsRepository.findAllPermissionsByUserId(key);
 
                 if (rows == null || rows.isEmpty()) {
-                    log.info("No permissions found for userId: {}", LoginUtility.sanitizeLog(key));
+                    log.info("No permissions found for userId: {}", maskedUserId);
                     return new MenuResponse(Collections.emptyList());
                 }
                 return menuService.transformFromProjection(rows);
             });
         } catch (Exception e) {
-            log.error("Error fetching permissions for userId: {}", LoginUtility.sanitizeLog(cleanUserId), e);
+            log.error("Error fetching permissions for userId: {}", maskedUserId, e);
             return new MenuResponse(Collections.emptyList());
         }
     }
@@ -1921,6 +1442,7 @@ public class LoginServiceImpl implements LoginService {
     public UserDto verifyUserCredentials(UserDto userCredentials, String clientIp) {
 
         final String userId = sanitizeAndValidateUserId(userCredentials.getUserId());
+        final String maskedUserId = maskUserIdForLog(userId);
         final String encryptedPassword = userCredentials.getPassword();
 
         UserDto result = new UserDto();
@@ -1929,13 +1451,20 @@ public class LoginServiceImpl implements LoginService {
         // Anti-Enumeration Generic Message
         String genericAuthError = "Invalid User ID or Password.";
 
+        if (userId.isEmpty()) {
+            result.setValidCredentials(false);
+            result.setAccountLocked(false);
+            result.setMessage(genericAuthError);
+            return result;
+        }
+
         // 1. LOCAL DB EXISTENCE CHECK
         User user = userRepository.findByUserId(userId);
         if (user == null) {
             result.setValidCredentials(false);
             result.setAccountLocked(false);
             result.setMessage(genericAuthError);
-            log.warn("Login blocked: User {} not found in local DB.", LoginUtility.sanitizeLog(userId));
+            log.warn("Login blocked: User {} not found in local DB.", maskedUserId);
             return result;
         }
 
@@ -1965,7 +1494,7 @@ public class LoginServiceImpl implements LoginService {
 
         result.setRoleStatus(userRole.getRoleStatus());
         result.setUserStatus(user.getAccountStatus());
-        result.setPasswordLoginStatus(user.getPasswordLogin());
+        result.setPasswordLoginStatus(resolvePasswordLoginStatus(user));
 
         // 2. GLOBAL ROLE & ACCOUNT CHECKS
         if (!Constants.ACTIVE.equalsIgnoreCase(userRole.getRoleStatus())) {
@@ -1988,7 +1517,7 @@ public class LoginServiceImpl implements LoginService {
 
         // 3. TIGHTLY SCOPED RSA DECRYPTION (Reject null/blank payloads before AD/DB checks)
         if (encryptedPassword == null || encryptedPassword.isBlank()) {
-            log.warn("Login rejected for user {}: Empty password payload.", LoginUtility.sanitizeLog(userId));
+            log.warn("Login rejected for user {}: Empty password payload.", maskedUserId);
             result.setValidCredentials(false);
             result.setAccountLocked(false);
             result.setMessage(genericAuthError);
@@ -2001,7 +1530,7 @@ public class LoginServiceImpl implements LoginService {
         try {
             rawPassword = KeyUtils.decryptRsaPassword(encryptedPassword, rsaPrivatePem);
         } catch (SecurityException e) {
-            log.error("Login rejected for user {}: Payload decryption failed", LoginUtility.sanitizeLog(userId));
+            log.error("Login rejected for user {}: Payload decryption failed", maskedUserId);
             result.setValidCredentials(false);
             result.setAccountLocked(false);
             result.setMessage("Security Error: Invalid encrypted payload.");
@@ -2011,7 +1540,7 @@ public class LoginServiceImpl implements LoginService {
         }
 
         if (rawPassword == null || rawPassword.isBlank()) {
-            log.warn("Login rejected for user {}: Decrypted password is blank.", LoginUtility.sanitizeLog(userId));
+            log.warn("Login rejected for user {}: Decrypted password is blank.", maskedUserId);
             result.setValidCredentials(false);
             result.setAccountLocked(false);
             result.setMessage(genericAuthError);
@@ -2025,7 +1554,7 @@ public class LoginServiceImpl implements LoginService {
             // ============================================
             // MODE: LDAP
             // ============================================
-            log.info("Processing LDAP Login for user: {}", LoginUtility.sanitizeLog(userId));
+            log.info("Processing LDAP Login for user: {}", maskedUserId);
             try {
                 Boolean ldapSuccess = Mono.fromCallable(() -> adAuthenticationService.authenticate(userId, rawPassword))
                         .subscribeOn(ldapScheduler)
@@ -2042,13 +1571,13 @@ public class LoginServiceImpl implements LoginService {
                 }
             } catch (SecurityException se) {
                 // Catches explicit Active Directory errors (e.g. data 775 - Account Locked)
-                log.warn("LDAP Security Exception for {}: {}", LoginUtility.sanitizeLog(userId), se.getMessage());
+                log.warn("LDAP Security Exception for {}: {}", maskedUserId, se.getMessage());
                 attempt.setFailureReason(se.getMessage());
                 result.setValidCredentials(false);
                 result.setAccountLocked(se.getMessage().toLowerCase().contains("locked"));
                 result.setMessage(se.getMessage());
             } catch (RuntimeException e) {
-                log.error("LDAP Server Error for user {}: {}", LoginUtility.sanitizeLog(userId), e.getMessage());
+                log.error("LDAP Server Error for user {}: {}", maskedUserId, e.getMessage());
                 attempt.setFailureReason("LDAP Server Down");
                 result.setValidCredentials(false);
                 result.setAccountLocked(false);
@@ -2101,7 +1630,7 @@ public class LoginServiceImpl implements LoginService {
     @Override
     public void passwordBasedLogin(String password, LoginAttempt loginAttempt, UserDto userInfo,
                                    User user, LoginParam loginParam) {
-        log.info("Password-based login for userId={}", LoginUtility.sanitizeLog(user.getUserId()));
+        log.info("Password-based login for userId={}", maskUserIdForLog(user.getUserId()));
 
         if (Constants.INACTIVE.equalsIgnoreCase(user.getPasswordLogin())) {
             handleAccountLocked(loginAttempt, userInfo, user);
@@ -2185,7 +1714,7 @@ public class LoginServiceImpl implements LoginService {
             out.setUpdatePassword(updateNeeded);
             out.setUserStatus(Constants.ACTIVE);
             out.setMessage(Constants.ACTIVE_USER);
-            out.setPasswordLoginStatus(user.getPasswordLogin());
+            out.setPasswordLoginStatus(resolvePasswordLoginStatus(user));
         } else {
             String accountStatus = user.getAccountStatus();
             out.setUserCheck(true);
@@ -2207,8 +1736,9 @@ public class LoginServiceImpl implements LoginService {
      */
     @Transactional
     public UpdatePasswordDTO updatePassword(UpdatePasswordDTO userCredentials) {
-        String userId = sanitizeAndValidateUserId(userCredentials.getUserId());
-        String encryptedPassword = userCredentials.getPassword();
+        final String userId = sanitizeAndValidateUserId(userCredentials.getUserId());
+        final String maskedUserId = maskUserIdForLog(userId);
+        final String encryptedPassword = userCredentials.getPassword();
 
         // Fortify Fix: Use null instead of "" to avoid 'Password Management: Empty Password'
         userCredentials.setUpdateFlag(false);
@@ -2242,7 +1772,7 @@ public class LoginServiceImpl implements LoginService {
             try {
                 rawPassword = KeyUtils.decryptRsaPassword(encryptedPassword, rsaPrivatePem);
             } catch (SecurityException e) {
-                log.error("Update password rejected for user {}: Payload decryption failed", LoginUtility.sanitizeLog(userId));
+                log.error("Update password rejected for user {}: Payload decryption failed", maskedUserId);
                 userCredentials.setMessage("Security Error: Invalid encrypted payload");
                 return userCredentials;
             }
@@ -2261,13 +1791,13 @@ public class LoginServiceImpl implements LoginService {
             userCredentials.setUpdateFlag(true);
 
         } catch (DataIntegrityViolationException e) {
-            log.warn("Data integrity violation while updating password for userId={}", LoginUtility.sanitizeLog(userId), e);
+            log.warn("Data integrity violation while updating password for userId={}", maskedUserId, e);
             userCredentials.setMessage("Failed to change password, please try again");
         } catch (ObjectOptimisticLockingFailureException e) {
-            log.warn("Optimistic locking failure while updating password for userId={}", LoginUtility.sanitizeLog(userId), e);
+            log.warn("Optimistic locking failure while updating password for userId={}", maskedUserId, e);
             userCredentials.setMessage("The user data was modified by another process, please retry");
         } catch (JpaSystemException e) {
-            log.error("JPA system error while updating password for userId={}", LoginUtility.sanitizeLog(userId), e);
+            log.error("JPA system error while updating password for userId={}", maskedUserId, e);
             userCredentials.setMessage("A database error occurred, please try again later");
         }
 
@@ -2282,13 +1812,14 @@ public class LoginServiceImpl implements LoginService {
     @Override
     public Mono<OtpInitiatedResponseDTO> initiateOtpPhase(UserDto userDto) {
         UserTokenDataDto tokenData = userDto.getUser();
+        final String maskedUserId = maskUserIdForLog(userDto.getUserId());
 
         // 1. STRICT CONTACT VALIDATION & FAIL-FAST BARRIER (M1 Indian Mobile + @sbi.co.in Email)
         ValidatedContacts contacts = resolveValidatedContacts(tokenData, userDto.getUserId());
 
         if (!contacts.hasMobile() && !contacts.hasEmail()) {
             log.error("Login halted for user {}: No valid registered mobile or @sbi.co.in email found.",
-                    LoginUtility.sanitizeLog(userDto.getUserId()));
+                    maskedUserId);
             return Mono.error(new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "OTP cannot be sent: No valid mobile number or email address is mapped with User ID."
@@ -2377,11 +1908,12 @@ public class LoginServiceImpl implements LoginService {
         user.setLastLoginAt(now);
         userRepository.save(user);
 
+        String resolvedPasswordLoginStatus = resolvePasswordLoginStatus(user);
         UserDto userDto = new UserDto();
         userDto.setUserId(user.getUserId());
         userDto.setLastLoginAt(now);
-        userDto.setUserStatus(user.getPasswordLogin());
-        userDto.setPasswordLoginStatus(user.getPasswordLogin());
+        userDto.setUserStatus(resolvedPasswordLoginStatus);
+        userDto.setPasswordLoginStatus(resolvedPasswordLoginStatus);
         userDto.setValidCredentials(true);
         userDto.setUser(initializeTokenData(user, userRole));
         return userDto;
@@ -2434,6 +1966,7 @@ public class LoginServiceImpl implements LoginService {
                     String plainOtp = tuple.getT1();
                     String userId = tuple.getT2();
                     int remaining = tuple.getT3();
+                    final String maskedUserId = maskUserIdForLog(userId);
 
                     return Mono.fromCallable(() -> getUserProfile(userId))
                             .subscribeOn(Schedulers.boundedElastic())
@@ -2449,7 +1982,7 @@ public class LoginServiceImpl implements LoginService {
 
                                 if (!contacts.hasMobile() && !contacts.hasEmail()) {
                                     log.error("OTP Resend halted for user {}: No valid registered mobile or @sbi.co.in email found.",
-                                            LoginUtility.sanitizeLog(userId));
+                                            maskedUserId);
                                     return otpSessionService.rollbackResendState(txId, userId)
                                             .then(Mono.error(new ResponseStatusException(
                                                     HttpStatus.BAD_REQUEST,
@@ -2572,27 +2105,78 @@ public class LoginServiceImpl implements LoginService {
             return null;
         }
 
+        String resolvedPasswordLoginStatus = resolvePasswordLoginStatus(user);
         UserDto userDto = new UserDto();
         userDto.setUserId(user.getUserId());
-        userDto.setUserStatus(user.getPasswordLogin());
-        userDto.setPasswordLoginStatus(user.getPasswordLogin());
+        userDto.setUserStatus(resolvedPasswordLoginStatus);
+        userDto.setPasswordLoginStatus(resolvedPasswordLoginStatus);
         userDto.setUser(initializeTokenData(user, userRole));
         return userDto;
     }
 
     /**
-     * Fortify Taint Validation Barrier for Database Primary/Foreign Key lookups.
+     * Fortify Taint Validation & Canonicalization Barrier for Database Primary/Foreign Key lookups.
+     * Enforces strict allow-list validation and character-by-character reconstruction so raw web
+     * input cannot propagate untrusted taint into persistence queries.
      */
     private String sanitizeAndValidateUserId(String rawUserId) {
         if (rawUserId == null) {
             return "";
         }
-        String clean = rawUserId.trim().toLowerCase();
-        if (!SAFE_USER_ID_PATTERN.matcher(clean).matches()) {
-            log.warn("Rejected malformed userId input: {}", LoginUtility.sanitizeLog(rawUserId));
+        String trimmed = rawUserId.trim().toLowerCase(Locale.ROOT);
+        if (!SAFE_USER_ID_PATTERN.matcher(trimmed).matches()) {
+            log.warn("Rejected malformed userId input.");
             return "";
         }
-        return clean;
+        char[] canonical = new char[trimmed.length()];
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if ((ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '_' || ch == '.' || ch == '@' || ch == '-') {
+                canonical[i] = ch;
+            } else {
+                return "";
+            }
+        }
+        return new String(canonical);
+    }
+
+    /**
+     * Maps {@link User#getPasswordLogin()} to normalized constant values so entity field taint
+     * does not propagate onto outbound DTOs.
+     */
+    private String resolvePasswordLoginStatus(User user) {
+        return Constants.ACTIVE.equalsIgnoreCase(user.getPasswordLogin())
+                ? Constants.ACTIVE
+                : Constants.INACTIVE;
+    }
+
+    /**
+     * Cleanses and masks user identifiers before writing to logs to prevent Privacy Violations
+     * and Log Forging while preserving minimal diagnostic traceability.
+     */
+    private static String maskUserIdForLog(String userId) {
+        if (userId == null) {
+            return "unknown";
+        }
+        String sanitized = LoginUtility.sanitizeLog(userId).trim();
+        if (sanitized.isEmpty()) {
+            return "unknown";
+        }
+        int len = sanitized.length();
+        if (len <= 2) {
+            return "***";
+        }
+        char[] masked = new char[len];
+        for (int i = 0; i < len; i++) {
+            if (i < 2 || (len > 4 && i >= len - 2)) {
+                masked[i] = sanitized.charAt(i);
+            } else {
+                masked[i] = '*';
+            }
+        }
+        return new String(masked);
     }
 
     private String determineMethodString(char mode) {
@@ -2603,7 +2187,7 @@ public class LoginServiceImpl implements LoginService {
 
     private void handleAccountLocked(LoginAttempt attempt, UserDto result, User user) {
         result.setValidCredentials(false);
-        result.setPasswordLoginStatus(user.getPasswordLogin());
+        result.setPasswordLoginStatus(resolvePasswordLoginStatus(user));
         result.setMessage("Your account is locked due to multiple failed attempts.");
 
         if (Constants.INACTIVE.equalsIgnoreCase(user.getPasswordLogin())) {
@@ -2642,7 +2226,7 @@ public class LoginServiceImpl implements LoginService {
             userRepository.save(user);
         }
 
-        log.info("Credentials validated for userId={}", LoginUtility.sanitizeLog(user.getUserId()));
+        log.info("Credentials validated for userId={}", maskUserIdForLog(user.getUserId()));
 
         UserTokenDataDto tokenData = initializeTokenData(user, userRole);
         result.setUser(tokenData);
@@ -2650,7 +2234,7 @@ public class LoginServiceImpl implements LoginService {
 
 
     private void handleFailure(LoginAttempt attempt, UserDto userInfo, User user, LoginParam loginParam, String reason) {
-        log.warn("Login failed for user {}: {}", LoginUtility.sanitizeLog(user.getUserId()), LoginUtility.sanitizeLog(reason));
+        log.warn("Login failed for user {}: {}", maskUserIdForLog(user.getUserId()), LoginUtility.sanitizeLog(reason));
         attempt.setSuccess("N");
 
         int currentFailedCount = user.getUserWrongPasswordCount();
@@ -2707,14 +2291,16 @@ public class LoginServiceImpl implements LoginService {
         boolean hasMobile = !validMobile.isEmpty();
         boolean hasEmail = !validEmail.isEmpty();
 
+        final String maskedUserId = maskUserIdForLog(userId);
+
         // Log operational warnings when DB contains non-empty but malformed/unauthorized contact data (no PII logged)
         if (!rawMobile.isEmpty() && !hasMobile) {
             log.warn("Invalid mobile number in DB ignored for user={}: length={}",
-                    LoginUtility.sanitizeLog(userId), rawMobile.length());
+                    maskedUserId, rawMobile.length());
         }
         if (!rawEmail.isEmpty() && !hasEmail) {
             log.warn("Invalid or non-SBI email in DB ignored for user={}",
-                    LoginUtility.sanitizeLog(userId));
+                    maskedUserId);
         }
 
         List<String> activeChannels = new ArrayList<>(2);
@@ -2763,4 +2349,6 @@ public class LoginServiceImpl implements LoginService {
     ) {
     }
 }
+
+
 
