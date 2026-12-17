@@ -1,490 +1,481 @@
-package com.fincore.transactions_service.service;
-
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Async;
-import org.springframework.stereotype.Service;
-
-import javax.sql.DataSource;
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.sql.Connection;
-import java.sql.Statement;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
-
-@Service
-@RequiredArgsConstructor
-@Slf4j
-public class AdminSupportExecutor {
-
-    public static class RowData extends LinkedHashMap<String, Object> {
-        private static final long serialVersionUID = 1L;
-    }
-
-    public static final Map<String, Map<String, Object>> JOB_STATUS = new ConcurrentHashMap<>();
-
-    // STRICT PERFORMANCE LIMITS
-    private static final int COMMIT_BATCH_SIZE = 1000; // Do not exceed 1000 for Oracle JDBC
-    private static final int STATUS_UPDATE_INTERVAL = 1000;
-    private static final int LOG_INTERVAL = 5000;
-    private static final int MAX_LOG_LENGTH = 200;
-
-    private static final Pattern FORBIDDEN_DANGEROUS_SQL = Pattern.compile(
-            "\\b(ALTER\\s+SYSTEM|ALTER\\s+DATABASE|DROP\\s+DATABASE|GRANT|REVOKE|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP|EXECUTE\\s+IMMEDIATE)\\b",
-            Pattern.CASE_INSENSITIVE
-    );
-
-    private final JdbcTemplate jdbcTemplate;
-
-    /**
-     * =========================================================
-     * SQL VALIDATION HELPERS
-     * =========================================================
-     */
-    private String sanitizeSqlStatement(String sql) {
-        if (sql == null || sql.isBlank()) {
-            return sql;
-        }
-        for (int i = 0; i < sql.length(); i++) {
-            char ch = sql.charAt(i);
-            boolean allowed = ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x20 && ch <= 0x7E);
-            if (!allowed) {
-                throw new SecurityException("SQL file contains invalid, non-printable, or non-ASCII characters.");
-            }
-        }
-
-        String withoutLiteralsOrComments = stripLiteralsAndComments(sql);
-        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiteralsOrComments).find()) {
-            throw new SecurityException("SQL file contains restricted system or privilege-escalation commands.");
-        }
-
-        return sql;
-    }
-
-    private static boolean isNotWordChar(char c) {
-        return !(Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#');
-    }
-
-    private String stripLiteralsAndComments(String sql) {
-        StringBuilder out = new StringBuilder(sql.length());
-        int len = sql.length();
-        int i = 0;
-
-        while (i < len) {
-            char c = sql.charAt(i);
-            char next = (i + 1 < len) ? sql.charAt(i + 1) : '\0';
-
-            if (c == '-' && next == '-') {
-                i += 2;
-                while (i < len && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
-                    i++;
-                }
-                out.append(' ');
-                continue;
-            }
-
-            if (c == '/' && next == '*') {
-                int close = sql.indexOf("*/", i + 2);
-                if (close < 0) {
-                    throw new SecurityException("Malformed SQL: unclosed block comment.");
-                }
-                i = close + 2;
-                out.append(' ');
-                continue;
-            }
-
-            boolean isAltQuote = (c == 'q' || c == 'Q')
-                    && next == '\''
-                    && i + 2 < len
-                    && (i == 0
-                    || isNotWordChar(sql.charAt(i - 1))
-                    || ((sql.charAt(i - 1) == 'n' || sql.charAt(i - 1) == 'N')
-                    && (i == 1 || isNotWordChar(sql.charAt(i - 2)))));
-            if (isAltQuote) {
-                char openDelim = sql.charAt(i + 2);
-                char closeDelim = switch (openDelim) {
-                    case '[' -> ']';
-                    case '{' -> '}';
-                    case '(' -> ')';
-                    case '<' -> '>';
-                    default -> openDelim;
-                };
-                int close = sql.indexOf(closeDelim + "'", i + 3);
-                if (close < 0) {
-                    throw new SecurityException("Malformed SQL: unclosed Oracle alternative-quoted literal.");
-                }
-                i = close + 2;
-                out.append(' ');
-                continue;
-            }
-
-            if (c == '\'') {
-                i++;
-                boolean closed = false;
-                while (i < len) {
-                    if (sql.charAt(i) == '\'') {
-                        if (i + 1 < len && sql.charAt(i + 1) == '\'') {
-                            i += 2;
-                            continue;
-                        }
-                        i++;
-                        closed = true;
-                        break;
-                    }
-                    i++;
-                }
-                if (!closed) {
-                    throw new SecurityException("Malformed SQL: unclosed string literal.");
-                }
-                out.append(' ');
-                continue;
-            }
-
-            out.append(c);
-            i++;
-        }
-
-        return out.toString();
-    }
-
-    private String sanitizeForLog(String value) {
-        if (value == null) {
-            return "null";
-        }
-        String sanitized = value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
-        return sanitized.length() > MAX_LOG_LENGTH
-                ? sanitized.substring(0, MAX_LOG_LENGTH) + "..."
-                : sanitized;
-    }
-
-    public List<RowData> cleanOracleRows(List<RowData> rawRows) {
-        List<RowData> rows = new ArrayList<>();
-        for (RowData rawRow : rawRows) {
-            RowData cleanRow = new RowData();
-            for (Map.Entry<String, Object> entry : rawRow.entrySet()) {
-                Object value = entry.getValue();
-                try {
-                    if (value instanceof oracle.sql.TIMESTAMP ts) {
-                        cleanRow.put(entry.getKey(), ts.timestampValue().toString());
-                    } else if (value instanceof java.sql.Timestamp ts) {
-                        cleanRow.put(entry.getKey(), ts.toLocalDateTime().toString());
-                    } else if (value instanceof java.sql.Clob clob) {
-                        cleanRow.put(entry.getKey(), clob.getSubString(1, (int) Math.min(clob.length(), Integer.MAX_VALUE)));
-                    } else if (value instanceof java.io.InputStream) {
-                        cleanRow.put(entry.getKey(), "[BLOB DATA]");
-                    } else if (value != null && value.getClass().getName().startsWith("oracle.sql.")) {
-                        cleanRow.put(entry.getKey(), value.toString());
-                    } else {
-                        cleanRow.put(entry.getKey(), value);
-                    }
-                } catch (Exception e) {
-                    cleanRow.put(entry.getKey(), "[UNSUPPORTED]");
-                }
-            }
-            rows.add(cleanRow);
-        }
-        return rows;
-    }
-
-    public void insertExecutionLog(
-            String jobId, String userId, String clientIp, String fileName,
-            String executionType, String status, long totalStatements,
-            int processedCount, int executedCount, int insertCount,
-            int updateCount, int deleteCount, int otherCount,
-            Integer failedStatementNumber, String failedSql, String exceptionType,
-            String exceptionMessage, long executionSpeed, long elapsedSeconds, String sqlText) {
-        try {
-            jdbcTemplate.update("""
-                    INSERT INTO ADMIN_SUPPORT_LOG
-                    (
-                        ID, JOB_ID, USER_ID, CLIENT_IP, FILE_NAME,
-                        EXECUTION_TYPE, STATUS, TOTAL_STATEMENTS, EXECUTED_COUNT,
-                        INSERT_COUNT, UPDATE_COUNT, DELETE_COUNT, OTHER_COUNT,
-                        FAILED_STATEMENT_NUMBER, FAILED_SQL, EXCEPTION_TYPE,
-                        EXCEPTION_MESSAGE, EXECUTION_SPEED, ELAPSED_SECONDS, SQL_TEXT, CREATED_AT
-                    )
-                    VALUES
-                    (
-                        ADMIN_SUPPORT_LOG_SEQ.NEXTVAL,
-                        ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?,
-                        SYSTIMESTAMP
-                    )
-                    """,
-                    jobId, userId, clientIp, fileName, executionType,
-                    status, totalStatements, executedCount, insertCount, updateCount,
-                    deleteCount, otherCount, failedStatementNumber, failedSql, exceptionType,
-                    exceptionMessage, executionSpeed, elapsedSeconds, sqlText
-            );
-        } catch (Exception e) {
-            log.error("FAILED TO INSERT LOG: {}", sanitizeForLog(e.getMessage()));
-        }
-    }
-
-    /**
-     * CENTRALIZED STATUS UPDATER
-     */
-    private void updateJobStatus(
-            String jobId, Instant start, long totalBytes, long bytesRead,
-            int processedCount, int executedCount, int insertCount,
-            int updateCount, int deleteCount, int otherCount,
-            int lineNumber, String message) {
-        Map<String, Object> statusMap = JOB_STATUS.computeIfAbsent(jobId, k -> new ConcurrentHashMap<>());
-
-        int progress = totalBytes == 0 ? 0 : (int) ((bytesRead * 100) / totalBytes);
-        long estimatedTotalStatements = bytesRead == 0 ? 0 : (totalBytes * processedCount) / bytesRead;
-        long pendingStatements = Math.max(0, estimatedTotalStatements - executedCount);
-
-        long elapsedMillis = Duration.between(start, Instant.now()).toMillis();
-        long elapsedSeconds = Math.max(elapsedMillis / 1000, 1);
-
-        long executionSpeed = (executedCount * 1000L) / Math.max(elapsedMillis, 1);
-        long etaSeconds = executionSpeed == 0 ? 0 : pendingStatements / executionSpeed;
-
-        statusMap.put("progress", Math.min(progress, 99));
-        statusMap.put("processedCount", processedCount);
-        statusMap.put("executedCount", executedCount);
-        statusMap.put("insertCount", insertCount);
-        statusMap.put("updateCount", updateCount);
-        statusMap.put("deleteCount", deleteCount);
-        statusMap.put("otherCount", otherCount);
-        statusMap.put("totalStatements", estimatedTotalStatements);
-        statusMap.put("etaSeconds", etaSeconds);
-        statusMap.put("executionSpeed", executionSpeed);
-        statusMap.put("elapsedSeconds", elapsedSeconds);
-        statusMap.put("currentLine", lineNumber);
-        statusMap.put("message", message);
-    }
-
-    @Async("sqlTaskExecutor")
-    public void executeScriptAsync(File sqlFile, String jobId, String userId, String clientIp, String hdfsFilename) {
-        Instant start = Instant.now();
-        log.info("Starting processing for file: {} | jobId={}", sanitizeForLog(hdfsFilename), sanitizeForLog(jobId));
-
-        long startedAt = System.currentTimeMillis();
-        long totalBytes = sqlFile == null ? 0L : sqlFile.length();
-        long bytesRead = 0L;
-
-        int processedCount = 0;
-        int executedCount = 0;
-        int insertCount = 0;
-        int updateCount = 0;
-        int deleteCount = 0;
-        int otherCount = 0;
-        int failedLine = 0;
-        String failedSql = null;
-
-        Map<String, Object> initMap = new ConcurrentHashMap<>();
-        initMap.put("jobId", jobId);
-        initMap.put("status", "RUNNING");
-        initMap.put("startedAt", startedAt);
-        JOB_STATUS.put(jobId, initMap);
-
-        try {
-            if (sqlFile == null || !sqlFile.isFile()) {
-                throw new IllegalArgumentException("SQL script file is missing or unreadable.");
-            }
-            DataSource dataSource = jdbcTemplate.getDataSource();
-            if (dataSource == null) {
-                throw new IllegalStateException("DataSource is not configured.");
-            }
-
-            try (Connection connection = dataSource.getConnection();
-                 Statement statement = connection.createStatement();
-                 BufferedReader reader = new BufferedReader(
-                         new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
-
-                connection.setAutoCommit(false);
-                try {
-                    statement.setFetchSize(500);
-                    statement.setQueryTimeout(0);
-
-                    StringBuilder sqlBuilder = new StringBuilder();
-                    String line;
-                    int lineNumber = 0;
-                    int batchCounter = 0;
-
-                    while ((line = reader.readLine()) != null) {
-                        lineNumber++;
-                        bytesRead += line.length() + 1L;
-
-                        if (lineNumber == 1 && line.startsWith("\uFEFF")) {
-                            line = line.substring(1);
-                        }
-
-                        line = line.trim();
-                        if (line.isEmpty() || line.startsWith("--")) {
-                            continue;
-                        }
-
-                        sqlBuilder.append(line).append(" ");
-
-                        if (line.endsWith(";")) {
-                            String rawStatement = sqlBuilder.toString().trim();
-                            while (rawStatement.endsWith(";")) {
-                                rawStatement = rawStatement.substring(0, rawStatement.length() - 1).trim();
-                            }
-                            sqlBuilder.setLength(0);
-
-                            if (rawStatement.isEmpty()) {
-                                continue;
-                            }
-
-                            String sql = sanitizeSqlStatement(rawStatement);
-                            failedSql = sql;
-                            failedLine = lineNumber;
-                            processedCount++;
-
-                            String upperSql = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
-                            if (upperSql.startsWith("INSERT")) {
-                                insertCount++;
-                            } else if (upperSql.startsWith("UPDATE")) {
-                                updateCount++;
-                            } else if (upperSql.startsWith("DELETE")) {
-                                deleteCount++;
-                            } else {
-                                otherCount++;
-                            }
-
-                            boolean isDDL = upperSql.startsWith("CREATE")
-                                    || upperSql.startsWith("ALTER")
-                                    || upperSql.startsWith("DROP")
-                                    || upperSql.startsWith("TRUNCATE");
-
-                            if (isDDL) {
-                                if (batchCounter > 0) {
-                                    int[] result = statement.executeBatch();
-                                    connection.commit();
-                                    statement.clearBatch();
-                                    executedCount += result.length;
-                                    batchCounter = 0;
-                                    updateJobStatus(
-                                            jobId, start, totalBytes, bytesRead,
-                                            processedCount, executedCount, insertCount, updateCount,
-                                            deleteCount, otherCount, lineNumber, "Flushed batch before DDL"
-                                    );
-                                }
-                                statement.execute(sql);
-                                connection.commit();
-                                executedCount++;
-                            } else {
-                                statement.addBatch(sql);
-                                batchCounter++;
-
-                                if (batchCounter >= COMMIT_BATCH_SIZE) {
-                                    int[] result = statement.executeBatch();
-                                    connection.commit();
-                                    statement.clearBatch();
-                                    executedCount += result.length;
-                                    batchCounter = 0;
-                                    updateJobStatus(
-                                            jobId, start, totalBytes, bytesRead,
-                                            processedCount, executedCount, insertCount, updateCount,
-                                            deleteCount, otherCount, lineNumber, "Executing DB Batch..."
-                                    );
-                                }
-                            }
-
-                            if (processedCount % STATUS_UPDATE_INTERVAL == 0) {
-                                updateJobStatus(
-                                        jobId, start, totalBytes, bytesRead,
-                                        processedCount, executedCount, insertCount, updateCount,
-                                        deleteCount, otherCount, lineNumber, "Parsing file into memory..."
-                                );
-                            }
-
-                            if (processedCount % LOG_INTERVAL == 0) {
-                                log.info("Job: {} -> Processed: {}, Executed: {}", sanitizeForLog(jobId), processedCount, executedCount);
-                            }
-                        }
-                    }
-
-                    if (batchCounter > 0) {
-                        int[] result = statement.executeBatch();
-                        connection.commit();
-                        statement.clearBatch();
-                        executedCount += result.length;
-                    }
-                } catch (Exception txEx) {
-                    try {
-                        connection.rollback();
-                    } catch (Exception rollbackEx) {
-                        log.error("FAILED TO ROLLBACK TRANSACTION: {}", sanitizeForLog(rollbackEx.getMessage()));
-                    }
-                    throw txEx;
-                } finally {
-                    try {
-                        connection.setAutoCommit(true);
-                    } catch (Exception autoCommitEx) {
-                        log.warn("FAILED TO RESTORE AUTOCOMMIT: {}", sanitizeForLog(autoCommitEx.getMessage()));
-                    }
-                }
-            }
-
-            long elapsedSeconds = Duration.between(start, Instant.now()).toSeconds();
-            long executionSpeed = elapsedSeconds == 0 ? executedCount : executedCount / Math.max(elapsedSeconds, 1);
-
-            Map<String, Object> finalMap = JOB_STATUS.computeIfAbsent(jobId, k -> new ConcurrentHashMap<>());
-            finalMap.put("status", "COMPLETED");
-            finalMap.put("progress", 100);
-            finalMap.put("processedCount", processedCount);
-            finalMap.put("executedCount", executedCount);
-            finalMap.put("totalStatements", processedCount);
-            finalMap.put("executionSpeed", executionSpeed);
-            finalMap.put("completedAt", System.currentTimeMillis());
-            finalMap.put("elapsedSeconds", elapsedSeconds);
-            finalMap.put("etaSeconds", 0);
-            finalMap.put("message", "Execution successfully finished.");
-
-            insertExecutionLog(
-                    jobId, userId, clientIp, hdfsFilename, "FILE", "SUCCESS",
-                    processedCount, processedCount, executedCount,
-                    insertCount, updateCount, deleteCount, otherCount,
-                    null, null, null, null, executionSpeed, elapsedSeconds, null
-            );
-
-        } catch (Exception e) {
-            long elapsedSeconds = Duration.between(start, Instant.now()).toSeconds();
-            long estimatedTotal = bytesRead == 0 ? processedCount : (totalBytes * processedCount) / Math.max(bytesRead, 1);
-
-            Map<String, Object> failMap = JOB_STATUS.computeIfAbsent(jobId, k -> new ConcurrentHashMap<>());
-            failMap.put("status", "FAILED");
-            failMap.put("message", e.getMessage());
-            failMap.put("failedLine", failedLine);
-            failMap.put("failedSql", failedSql != null ? failedSql : "Parsing Failure");
-            failMap.put("totalStatements", Math.max(processedCount, estimatedTotal));
-
-            insertExecutionLog(
-                    jobId, userId, clientIp, hdfsFilename, "FILE", "FAILED",
-                    Math.max(processedCount, estimatedTotal), processedCount, executedCount,
-                    insertCount, updateCount, deleteCount, otherCount,
-                    failedLine, failedSql, e.getClass().getSimpleName(), e.getMessage(),
-                    0, elapsedSeconds, null
-            );
-            log.error("ASYNC SQL TRANSACTION FAILURE: {}", sanitizeForLog(e.getMessage()));
-        } finally {
-            if (sqlFile != null) {
-                try {
-                    Files.deleteIfExists(sqlFile.toPath());
-                } catch (Exception ex) {
-                    log.error("FAILED TO PURGE TEMP FILE: {}", sanitizeForLog(ex.getMessage()));
-                }
-            }
-        }
-    }
-}
+SQL Injection (12 issues)
+Abstract
+Constructing a dynamic SQL statement with input from an untrusted source might allow an attacker to modify the
+statement's meaning or execute arbitrary SQL commands.
+Explanation
+SQL injection errors occur when: 1. Data enters a program from an untrusted source. 2. The data is used to
+dynamically construct a SQL query. Example 1: The following code dynamically constructs and executes a SQL
+query that searches for items matching a specified name. The query restricts the items displayed to those where the
+owner matches the user name of the currently-authenticated user.
+...
+ String userName = ctx.getAuthenticatedUserName();
+ String itemName = request.getParameter("itemName");
+ String query = "SELECT * FROM items WHERE owner = '"
+ + userName + "' AND itemname = '"
+ + itemName + "'";
+ ResultSet rs = stmt.execute(query);
+...
+The query intends to execute the following code:
+ SELECT * FROM items
+ WHERE owner = <userName>
+ AND itemname = <itemName>;
+However, because the query is constructed dynamically by concatenating a constant base query string and a user input
+string, the query only behaves correctly if itemName does not contain a single-quote character. If an attacker with
+the user name wiley enters the string "name' OR 'a'='a" for itemName, then the query becomes the
+following:
+ SELECT * FROM items
+ WHERE owner = 'wiley'
+ AND itemname = 'name' OR 'a'='a';
+The addition of the OR 'a'='a' condition causes the where clause to always evaluate to true, so the query becomes
+logically equivalent to the much simpler query:
+ SELECT * FROM items;
+This simplification of the query allows the attacker to bypass the requirement that the query must only return items
+owned by the authenticated user. The query now returns all entries stored in the items table, regardless of their
+specified owner. Example 2: This example examines the effects of a different malicious value passed to the query
+constructed and executed in Example 1. If an attacker with the user name wiley enters the string "name';
+DELETE FROM items; --" for itemName, then the query becomes the following two queries:
+ SELECT * FROM items
+ WHERE owner = 'wiley'
+ AND itemname = 'name';
+ DELETE FROM items;
+ --'
+Many database servers, including Microsoft(R) SQL Server 2000, allow multiple SQL statements separated by
+semicolons to be executed at once. While this attack string results in an error on Oracle and other database servers that
+do not allow the batch-execution of statements separated by semicolons, on databases that do allow batch execution,
+this type of attack allows the attacker to execute arbitrary commands against the database. Notice the trailing pair of
+hyphens (--), which specifies to most database servers that the remainder of the statement is to be treated as a
+comment and not executed [4]. In this case the comment character serves to remove the trailing single-quote left over
+from the modified query. On a database where comments are not allowed to be used in this way, the general attack
+could still be made effective using a trick similar to the one shown in Example 1. If an attacker enters the string "
+String query = "SELECT * FROM items WHERE itemname=? AND owner=?";
+ PreparedStatement stmt = conn.prepareStatement(query);
+ stmt.setString(1, itemName);
+ stmt.setString(2, userName);
+ ResultSet results = stmt.execute();
+...
+And here is an Android equivalent:
+...
+ PasswordAuthentication pa = authenticator.getPasswordAuthentication();
+ String userName = pa.getUserName();
+ String itemName = this.getIntent().getExtras().getString("itemName");
+ String query = "SELECT * FROM items WHERE itemname=? AND owner=?";
+ SQLiteDatabase db = this.openOrCreateDatabase("DB", MODE_PRIVATE, null);
+ Cursor c = db.rawQuery(query, new Object[]{itemName, userName});
+...
+More complicated scenarios, often found in report generation code, require that user input affect the structure of the
+SQL statement, for instance by adding a dynamic constraint in the WHERE clause. Do not use this requirement to
+justify concatenating user input to create a query string. Prevent SQL injection attacks where user input must affect
+command structure with a level of indirection: create a set of legitimate strings that correspond to different elements
+you might include in a SQL statement. When constructing a statement, use input from the user to select from this set
+of application-controlled values.
+Issue Summary
+Engine Breakdown
+SCA WebInspect SecurityScope Total
+SQL Injection 12 0 0 12
+Total 12 0 0 12
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 909 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 909 (SQL Injection) Critical
+Source: exportData(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.exportData
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:81
+URL: null
+78 @PostMapping("/export-data")
+79 public ResponseEntity<Resource> exportData(
+80 @RequestHeader("Authorization") String token,
+81 @Valid @RequestBody AdminSupportDTO dto,
+82 HttpServletRequest request) {
+83
+84 String userId = extractUserId(token);
+Sink Details
+Sink: java.sql.Connection.prepareStatement()
+Enclosing Method: createPreparedStatement()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:909
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+906
+907 jdbcTemplate.query(
+908 connection -> {
+909 PreparedStatement ps = connection.prepareStatement(safeSql);
+910 ps.setFetchSize(FETCH_SIZE);
+911 return ps;
+912 },
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 942 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: exportData(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.exportData
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:81
+URL: null
+78 @PostMapping("/export-data")
+79 public ResponseEntity<Resource> exportData(
+80 @RequestHeader("Authorization") String token,
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 942 (SQL Injection) Critical
+81 @Valid @RequestBody AdminSupportDTO dto,
+82 HttpServletRequest request) {
+83
+84 String userId = extractUserId(token);
+Sink Details
+Sink: java.sql.Connection.prepareStatement()
+Enclosing Method: createPreparedStatement()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:942
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+939
+940 jdbcTemplate.query(
+941 connection -> {
+942 PreparedStatement ps = connection.prepareStatement(safeSql);
+943 ps.setFetchSize(FETCH_SIZE);
+944 return ps;
+945 },
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 1031 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: exportData(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.exportData
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:81
+URL: null
+78 @PostMapping("/export-data")
+79 public ResponseEntity<Resource> exportData(
+80 @RequestHeader("Authorization") String token,
+81 @Valid @RequestBody AdminSupportDTO dto,
+82 HttpServletRequest request) {
+83
+84 String userId = extractUserId(token);
+Sink Details
+Sink: java.sql.Connection.prepareStatement()
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 1031 (SQL Injection) Critical
+Enclosing Method: createPreparedStatement()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:1031
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+1028
+1029 jdbcTemplate.query(
+1030 connection -> {
+1031 PreparedStatement ps = connection.prepareStatement(safeSql);
+1032 ps.setFetchSize(FETCH_SIZE);
+1033 return ps;
+1034 },
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 461 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: executeAdminSql(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
+inSql
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:49
+URL: null
+46 @PostMapping("/admin-execute")
+47 public ResponseEntity<?> executeAdminSql(
+48 @RequestHeader("Authorization") String token,
+49 @Valid @RequestBody AdminSupportDTO dto,
+50 HttpServletRequest request) {
+51
+52 String userId = extractUserId(token);
+Sink Details
+Sink: org.springframework.jdbc.core.JdbcTemplate.queryForObject()
+Enclosing Method: executeAdminSql()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:461
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+458 log.info("Executing SINGLE SELECT statement. Pagination applied (Page: {}, Size: {})", page, size);
+459
+460 String countSql = "SELECT COUNT(*) FROM (\n" + executableSelect + "\n) CNT";
+461 Integer total = jdbcTemplate.queryForObject(countSql, Integer.class);
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 461 (SQL Injection) Critical
+462 if (total == null) {
+463 total = 0;
+464 }
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 525 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: executeAdminSql(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
+inSql
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:49
+URL: null
+46 @PostMapping("/admin-execute")
+47 public ResponseEntity<?> executeAdminSql(
+48 @RequestHeader("Authorization") String token,
+49 @Valid @RequestBody AdminSupportDTO dto,
+50 HttpServletRequest request) {
+51
+52 String userId = extractUserId(token);
+Sink Details
+Sink: org.springframework.jdbc.core.JdbcTemplate.execute()
+Enclosing Method: executeAdminSql()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:525
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+522 log.info("Executing Statement {}/{} (length={})", (i + 1), cleanStatements.size(), sql.length());
+523
+524 try {
+525 jdbcTemplate.execute(sql);
+526 successCount++;
+527
+528 String upperSql = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 1001 (SQL Injection) Critical
+Issue Details
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 1001 (SQL Injection) Critical
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: exportData(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.exportData
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:81
+URL: null
+78 @PostMapping("/export-data")
+79 public ResponseEntity<Resource> exportData(
+80 @RequestHeader("Authorization") String token,
+81 @Valid @RequestBody AdminSupportDTO dto,
+82 HttpServletRequest request) {
+83
+84 String userId = extractUserId(token);
+Sink Details
+Sink: org.springframework.jdbc.core.JdbcTemplate.query()
+Enclosing Method: exportJson()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:1001
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+998 String safeSql = sanitizeReadOnlySql(sql);
+999
+1000 try {
+1001 List<AdminSupportExecutor.RowData> rows = jdbcTemplate.query(safeSql, (rs, rowNum) -> {
+1002 ResultSetMetaData meta = rs.getMetaData();
+1003 int cols = meta.getColumnCount();
+1004 AdminSupportExecutor.RowData map = new AdminSupportExecutor.RowData();
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 473 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: executeAdminSql(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
+inSql
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 473 (SQL Injection) Critical
+ler.java:49
+URL: null
+46 @PostMapping("/admin-execute")
+47 public ResponseEntity<?> executeAdminSql(
+48 @RequestHeader("Authorization") String token,
+49 @Valid @RequestBody AdminSupportDTO dto,
+50 HttpServletRequest request) {
+51
+52 String userId = extractUserId(token);
+Sink Details
+Sink: org.springframework.jdbc.core.JdbcTemplate.query()
+Enclosing Method: executeAdminSql()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:473
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+470 List<Object> columns = new ArrayList<>();
+471 List<AdminSupportExecutor.RowData> rawRows = new ArrayList<>();
+472
+473 jdbcTemplate.query(paginatedSql, (ResultSetExtractor<Void>) rs -> {
+474 ResultSetMetaData metaData = rs.getMetaData();
+475 int columnCount = metaData.getColumnCount();
+476
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 830 (SQL Injection) Critical
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: exportData(1)
+From: com.fincore.transactions_service.controller.AdminSupportController.exportData
+File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
+ler.java:81
+URL: null
+78 @PostMapping("/export-data")
+79 public ResponseEntity<Resource> exportData(
+80 @RequestHeader("Authorization") String token,
+81 @Valid @RequestBody AdminSupportDTO dto,
+82 HttpServletRequest request) {
+SQL Injection Critical
+URL: null
+src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
+line 830 (SQL Injection) Critical
+83
+84 String userId = extractUserId(token);
+Sink Details
+Sink: org.springframework.jdbc.core.JdbcTemplate.queryForObject()
+Enclosing Method: validateExportLimit()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:830
+Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
+827 private long validateExportLimit(String sql) {
+828 String safeSql = sanitizeReadOnlySql(sql);
+829 String countSql = "SELECT COUNT(*) FROM (\n" + safeSql + "\n) CNT";
+830 Long count = jdbcTemplate.queryForObject(countSql, Long.class);
+831
+832 if (count == null) {
+833 count = 0L;
+SQL Injection High
+Package: com.fincore.transactions_service.service
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+382 (SQL Injection) High
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: java.io.FileInputStream.FileInputStream()
+From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
+ync
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
+ava:310
+307 try (Connection connection = dataSource.getConnection();
+308 Statement statement = connection.createStatement();
+309 BufferedReader reader = new BufferedReader(
+310 new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
+311
+312 connection.setAutoCommit(false);
+313 try {
+Sink Details
+SQL Injection High
+Package: com.fincore.transactions_service.service
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+382 (SQL Injection) High
+Sink: java.sql.Statement.execute()
+Enclosing Method: executeScriptAsync()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:382
+Taint Flags: FILE_SYSTEM, NO_NEW_LINE, START_CHECKED_STRING
+379 deleteCount, otherCount, lineNumber, "Flushed batch before DDL"
+380 );
+381 }
+382 statement.execute(sql);
+383 connection.commit();
+384 executedCount++;
+385 } else {
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+382 (SQL Injection) High
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: java.io.BufferedReader.readLine()
+From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
+ync
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
+ava:322
+319 int lineNumber = 0;
+320 int batchCounter = 0;
+321
+322 while ((line = reader.readLine()) != null) {
+323 lineNumber++;
+324 bytesRead += line.length() + 1L;
+325
+Sink Details
+Sink: java.sql.Statement.execute()
+Enclosing Method: executeScriptAsync()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:382
+Taint Flags: NO_NEW_LINE, START_CHECKED_STRING, STREAM
+379 deleteCount, otherCount, lineNumber, "Flushed batch before DDL"
+380 );
+381 }
+382 statement.execute(sql);
+SQL Injection High
+Package: com.fincore.transactions_service.service
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+382 (SQL Injection) High
+383 connection.commit();
+384 executedCount++;
+385 } else {
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+386 (SQL Injection) High
+Issue Details
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: java.io.BufferedReader.readLine()
+From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
+ync
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
+ava:322
+319 int lineNumber = 0;
+320 int batchCounter = 0;
+321
+322 while ((line = reader.readLine()) != null) {
+323 lineNumber++;
+324 bytesRead += line.length() + 1L;
+325
+Sink Details
+Sink: java.sql.Statement.addBatch()
+Enclosing Method: executeScriptAsync()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:386
+Taint Flags: NO_NEW_LINE, START_CHECKED_STRING, STREAM
+383 connection.commit();
+384 executedCount++;
+385 } else {
+386 statement.addBatch(sql);
+387 batchCounter++;
+388
+389 if (batchCounter >= COMMIT_BATCH_SIZE) {
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+386 (SQL Injection) High
+Issue Details
+SQL Injection High
+Package: com.fincore.transactions_service.service
+src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
+386 (SQL Injection) High
+Kingdom: Input Validation and Representation
+Scan Engine: SCA (Data Flow)
+Source Details
+Source: java.io.FileInputStream.FileInputStream()
+From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
+ync
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
+ava:310
+307 try (Connection connection = dataSource.getConnection();
+308 Statement statement = connection.createStatement();
+309 BufferedReader reader = new BufferedReader(
+310 new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
+311
+312 connection.setAutoCommit(false);
+313 try {
+Sink Details
+Sink: java.sql.Statement.addBatch()
+Enclosing Method: executeScriptAsync()
+File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:386
+Taint Flags: FILE_SYSTEM, NO_NEW_LINE, START_CHECKED_STRING
+383 connection.commit();
+384 executedCount++;
+385 } else {
+386 statement.addBatch(sql);
+387 batchCounter++;
+388
+389 if (batchCounter >= COMMIT_BATCH_SIZE) {
