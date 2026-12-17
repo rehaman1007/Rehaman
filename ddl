@@ -1,15 +1,26 @@
 package com.fincore.transactions_service.controller;
 
+import com.fincore.commonutilities.jwt.JwtUtil;
 import com.fincore.transactions_service.dto.AdminSupportDTO;
 import com.fincore.transactions_service.service.AdminSupportService;
-import com.fincore.commonutilities.jwt.JwtUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
-import org.springframework.web.multipart.MultipartFile;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.Map;
+import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/admin-support")
@@ -17,8 +28,13 @@ import org.springframework.core.io.Resource;
 @Slf4j
 public class AdminSupportController {
 
-    private final AdminSupportService adminSupportService;
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    );
 
+    private static final int MAX_LOG_LENGTH = 200;
+
+    private final AdminSupportService adminSupportService;
     private final JwtUtil jwtUtil;
 
     /**
@@ -27,25 +43,37 @@ public class AdminSupportController {
      * =========================================================
      */
     @PostMapping("/admin-execute")
-    public ResponseEntity<?> executeAdminSql(@RequestHeader("Authorization") String token, @RequestBody AdminSupportDTO dto, HttpServletRequest request) {
+    public ResponseEntity<?> executeAdminSql(
+            @RequestHeader("Authorization") String token,
+            @RequestBody AdminSupportDTO dto,
+            HttpServletRequest request) {
 
         String userId = extractUserId(token);
+        if (userId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("error", true, "message", "Unauthorized: valid JWT token is required."));
+        }
+        if (dto == null) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", true, "message", "Request body cannot be empty."));
+        }
 
-        log.info("""
-                
-                ==================================================
-                ADMIN EXECUTE REQUEST RECEIVED
-                ==================================================
-                userId={}
-                sql={}
-                page={}
-                size={}
-                ==================================================
-                """, userId, dto.getSql(), dto.getPage(), dto.getSize());
+        log.info(
+                "ADMIN EXECUTE REQUEST RECEIVED | userId={} | sqlLength={} | page={} | size={}",
+                sanitizeForLog(userId),
+                dto.getSql() == null ? 0 : dto.getSql().length(),
+                dto.getPage(),
+                dto.getSize()
+        );
 
         return ResponseEntity.ok(adminSupportService.executeAdminSql(dto, userId, request));
     }
 
+    /**
+     * =========================================================
+     * EXPORT SQL DATA
+     * =========================================================
+     */
     @PostMapping("/export-data")
     public ResponseEntity<Resource> exportData(
             @RequestHeader("Authorization") String token,
@@ -53,12 +81,21 @@ public class AdminSupportController {
             HttpServletRequest request) {
 
         String userId = extractUserId(token);
+        if (userId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        if (dto == null) {
+            return ResponseEntity.badRequest().build();
+        }
 
-        return adminSupportService.exportData(
-                dto,
-                userId,
-                request
+        log.info(
+                "EXPORT REQUEST RECEIVED | userId={} | exportType={} | sqlLength={}",
+                sanitizeForLog(userId),
+                sanitizeForLog(dto.getExportType()),
+                dto.getSql() == null ? 0 : dto.getSql().length()
         );
+
+        return adminSupportService.exportData(dto, userId, request);
     }
 
     /**
@@ -67,20 +104,27 @@ public class AdminSupportController {
      * =========================================================
      */
     @PostMapping("/upload-script")
-    public ResponseEntity<?> uploadSqlFile(@RequestHeader("Authorization") String token, @RequestParam("file") MultipartFile file, HttpServletRequest request) {
+    public ResponseEntity<?> uploadSqlFile(
+            @RequestHeader("Authorization") String token,
+            @RequestParam("file") MultipartFile file,
+            HttpServletRequest request) {
 
         String userId = extractUserId(token);
+        if (userId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("error", true, "message", "Unauthorized: valid JWT token is required."));
+        }
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", true, "message", "Uploaded SQL file cannot be empty."));
+        }
 
-        log.info("""
-                
-                ==================================================
-                SQL FILE UPLOAD REQUEST RECEIVED
-                ==================================================
-                userId={}
-                fileName={}
-                fileSize={} MB
-                ==================================================
-                """, userId, file.getOriginalFilename(), String.format("%.2f", file.getSize() / 1024.0 / 1024.0));
+        log.info(
+                "SQL FILE UPLOAD REQUEST RECEIVED | userId={} | fileName={} | fileSizeMB={}",
+                sanitizeForLog(userId),
+                sanitizeForLog(file.getOriginalFilename()),
+                String.format("%.2f", file.getSize() / 1024.0 / 1024.0)
+        );
 
         return ResponseEntity.ok(adminSupportService.uploadSqlFile(file, userId, request));
     }
@@ -91,19 +135,25 @@ public class AdminSupportController {
      * =========================================================
      */
     @GetMapping("/job-status/{jobId}")
-    public ResponseEntity<?> getJobStatus(@RequestHeader("Authorization") String token, @PathVariable String jobId) {
+    public ResponseEntity<?> getJobStatus(
+            @RequestHeader("Authorization") String token,
+            @PathVariable String jobId) {
 
         String userId = extractUserId(token);
+        if (userId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("error", true, "message", "Unauthorized: valid JWT token is required."));
+        }
+        if (jobId == null || !UUID_PATTERN.matcher(jobId).matches()) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", true, "status", "INVALID_JOB_ID", "message", "Invalid jobId format."));
+        }
 
-        log.info("""
-                
-                ==================================================
-                JOB STATUS REQUEST
-                ==================================================
-                userId={}
-                jobId={}
-                ==================================================
-                """, userId, jobId);
+        log.info(
+                "JOB STATUS REQUEST | userId={} | jobId={}",
+                sanitizeForLog(userId),
+                jobId
+        );
 
         return ResponseEntity.ok(adminSupportService.getJobStatus(jobId));
     }
@@ -114,46 +164,44 @@ public class AdminSupportController {
      * =========================================================
      */
     private String extractUserId(String token) {
-
         try {
-
             if (token == null || token.isBlank()) {
-
-                return "UNKNOWN";
+                return null;
             }
 
-            /**
-             * REMOVE BEARER PREFIX
-             */
-            if (token.startsWith("Bearer ")) {
-
-                token = token.substring(7);
+            String cleanedToken = token.trim();
+            if (cleanedToken.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                cleanedToken = cleanedToken.substring(7).trim();
             }
 
-            String userId = jwtUtil.getUserIdFromToken(token);
+            if (cleanedToken.isBlank()) {
+                return null;
+            }
 
+            String userId = jwtUtil.getUserIdFromToken(cleanedToken);
             if (userId == null || userId.isBlank()) {
-
-                return "UNKNOWN";
+                return null;
             }
 
-            return userId;
-
+            return userId.trim();
         } catch (Exception e) {
-
-            log.error("""
-                    
-                    ==================================================
-                    FAILED TO EXTRACT USER ID FROM TOKEN
-                    ==================================================
-                    error={}
-                    ==================================================
-                    """, e.getMessage(), e);
-
-            return "UNKNOWN";
+            log.error("FAILED TO EXTRACT USER ID FROM TOKEN: {}", sanitizeForLog(e.getMessage()));
+            return null;
         }
     }
+
+    private String sanitizeForLog(String value) {
+        if (value == null) {
+            return "null";
+        }
+        String sanitized = value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
+        return sanitized.length() > MAX_LOG_LENGTH
+                ? sanitized.substring(0, MAX_LOG_LENGTH) + "..."
+                : sanitized;
+    }
 }
+
+
 
 package com.fincore.transactions_service.service;
 
@@ -176,6 +224,7 @@ public interface AdminSupportService {
     Map<String, Object> getJobStatus(String jobId);
 }
 
+
 package com.fincore.transactions_service.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -196,6 +245,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -204,6 +254,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -228,8 +280,15 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
     private static final int FETCH_SIZE = 20000;
     private static final int EXCEL_WINDOW_SIZE = 1000;
-    private static final long MAX_EXPORT_LIMIT = 1_000_000;
+    private static final long MAX_EXPORT_LIMIT = 1_000_000L;
+    private static final int MAX_PAGE = 1_000_000;
+    private static final int MAX_PAGE_SIZE = 1000;
+    private static final int MAX_LOG_LENGTH = 200;
     private static final String HDFS_BASE_DIR = "/admin-support";
+
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    );
 
     private static final Pattern FORBIDDEN_READ_ONLY_KEYWORDS = Pattern.compile(
             "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|EXEC|EXECUTE|CALL|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP)\\b",
@@ -241,8 +300,17 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             Pattern.CASE_INSENSITIVE
     );
 
+    // Oracle 12.2+ supports identifiers up to 128 characters
     private static final Pattern VALID_ORACLE_IDENTIFIER = Pattern.compile(
-            "^[A-Za-z][A-Za-z0-9_$#]{0,29}(\\.[A-Za-z][A-Za-z0-9_$#]{0,29})?$"
+            "^[A-Za-z][A-Za-z0-9_$#]{0,127}(\\.[A-Za-z][A-Za-z0-9_$#]{0,127})?$"
+    );
+
+    private static final Pattern VALID_ORACLE_COLUMN = Pattern.compile(
+            "^[A-Za-z][A-Za-z0-9_$#]{0,127}$"
+    );
+
+    private static final Pattern VALID_UPLOAD_FILENAME = Pattern.compile(
+            "^[a-zA-Z0-9_.-]+$"
     );
 
     private final JdbcTemplate jdbcTemplate;
@@ -251,141 +319,38 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
     /**
      * =========================================================
-     * SECURITY FIX: Constant-Literal Reconstruction & SQL Guards
+     * INPUT & SQL VALIDATION HELPERS
      * =========================================================
      */
-    private String reconstructCleanAscii(String input, String fieldLabel) {
+    private String validatePrintableAscii(String input, String fieldLabel) {
         if (input == null || input.isBlank()) {
             throw new IllegalArgumentException(fieldLabel + " cannot be empty");
         }
-
-        StringBuilder clean = new StringBuilder(input.length());
         for (int i = 0; i < input.length(); i++) {
-            clean.append(mapAllowedChar(input.charAt(i), fieldLabel));
+            char ch = input.charAt(i);
+            boolean allowed = ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x20 && ch <= 0x7E);
+            if (!allowed) {
+                throw new SecurityException(fieldLabel + " contains invalid, non-printable, or non-ASCII characters.");
+            }
         }
-        return clean.toString();
-    }
-
-    private static String mapAllowedChar(char ch, String fieldLabel) {
-        return switch (ch) {
-            case '\t' -> "\t";
-            case '\n' -> "\n";
-            case '\r' -> "\r";
-            case ' ' -> " ";
-            case '!' -> "!";
-            case '"' -> "\"";
-            case '#' -> "#";
-            case '$' -> "$";
-            case '%' -> "%";
-            case '&' -> "&";
-            case '\'' -> "'";
-            case '(' -> "(";
-            case ')' -> ")";
-            case '*' -> "*";
-            case '+' -> "+";
-            case ',' -> ",";
-            case '-' -> "-";
-            case '.' -> ".";
-            case '/' -> "/";
-            case '0' -> "0";
-            case '1' -> "1";
-            case '2' -> "2";
-            case '3' -> "3";
-            case '4' -> "4";
-            case '5' -> "5";
-            case '6' -> "6";
-            case '7' -> "7";
-            case '8' -> "8";
-            case '9' -> "9";
-            case ':' -> ":";
-            case ';' -> ";";
-            case '<' -> "<";
-            case '=' -> "=";
-            case '>' -> ">";
-            case '?' -> "?";
-            case '@' -> "@";
-            case 'A' -> "A";
-            case 'B' -> "B";
-            case 'C' -> "C";
-            case 'D' -> "D";
-            case 'E' -> "E";
-            case 'F' -> "F";
-            case 'G' -> "G";
-            case 'H' -> "H";
-            case 'I' -> "I";
-            case 'J' -> "J";
-            case 'K' -> "K";
-            case 'L' -> "L";
-            case 'M' -> "M";
-            case 'N' -> "N";
-            case 'O' -> "O";
-            case 'P' -> "P";
-            case 'Q' -> "Q";
-            case 'R' -> "R";
-            case 'S' -> "S";
-            case 'T' -> "T";
-            case 'U' -> "U";
-            case 'V' -> "V";
-            case 'W' -> "W";
-            case 'X' -> "X";
-            case 'Y' -> "Y";
-            case 'Z' -> "Z";
-            case '[' -> "[";
-            case '\\' -> "\\";
-            case ']' -> "]";
-            case '^' -> "^";
-            case '_' -> "_";
-            case '`' -> "`";
-            case 'a' -> "a";
-            case 'b' -> "b";
-            case 'c' -> "c";
-            case 'd' -> "d";
-            case 'e' -> "e";
-            case 'f' -> "f";
-            case 'g' -> "g";
-            case 'h' -> "h";
-            case 'i' -> "i";
-            case 'j' -> "j";
-            case 'k' -> "k";
-            case 'l' -> "l";
-            case 'm' -> "m";
-            case 'n' -> "n";
-            case 'o' -> "o";
-            case 'p' -> "p";
-            case 'q' -> "q";
-            case 'r' -> "r";
-            case 's' -> "s";
-            case 't' -> "t";
-            case 'u' -> "u";
-            case 'v' -> "v";
-            case 'w' -> "w";
-            case 'x' -> "x";
-            case 'y' -> "y";
-            case 'z' -> "z";
-            case '{' -> "{";
-            case '|' -> "|";
-            case '}' -> "}";
-            case '~' -> "~";
-            default -> throw new SecurityException(fieldLabel + " contains invalid, non-printable, or restricted characters.");
-        };
+        return input;
     }
 
     private String sanitizeReadOnlySql(String sql) {
-        String sanitized = reconstructCleanAscii(sql, "SQL").trim();
+        String sanitized = validatePrintableAscii(sql, "SQL").trim();
         while (sanitized.endsWith(";")) {
             sanitized = sanitized.substring(0, sanitized.length() - 1).trim();
         }
 
-        String upper = sanitized.toUpperCase(Locale.ROOT);
+        String withoutLiteralsOrComments = stripLiteralsAndComments(sanitized);
+        String upper = withoutLiteralsOrComments.trim().toUpperCase(Locale.ROOT);
         if (!upper.startsWith("SELECT") && !upper.startsWith("WITH")) {
             throw new SecurityException("Only SELECT or WITH read-only queries are permitted.");
         }
-
-        String withoutLiterals = stripStringLiterals(sanitized);
-        if (withoutLiterals.contains(";")) {
+        if (withoutLiteralsOrComments.contains(";")) {
             throw new SecurityException("Multiple statements are not permitted in a read-only query.");
         }
-        if (FORBIDDEN_READ_ONLY_KEYWORDS.matcher(withoutLiterals).find()) {
+        if (FORBIDDEN_READ_ONLY_KEYWORDS.matcher(withoutLiteralsOrComments).find()) {
             throw new SecurityException("Read-only query contains restricted DML, DDL, or system keywords.");
         }
 
@@ -393,10 +358,10 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     }
 
     private String sanitizeAdminStatement(String sql) {
-        String sanitized = reconstructCleanAscii(sql, "SQL").trim();
-        String withoutLiterals = stripStringLiterals(sanitized);
+        String sanitized = validatePrintableAscii(sql, "SQL").trim();
+        String withoutLiteralsOrComments = stripLiteralsAndComments(sanitized);
 
-        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiterals).find()) {
+        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiteralsOrComments).find()) {
             throw new SecurityException("SQL contains restricted system or privilege-escalation commands.");
         }
 
@@ -404,7 +369,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
     }
 
     private String sanitizeSqlIdentifier(String identifier) {
-        String sanitized = reconstructCleanAscii(identifier, "Table name").trim();
+        String sanitized = validatePrintableAscii(identifier, "Table name").trim();
         if (!VALID_ORACLE_IDENTIFIER.matcher(sanitized).matches()) {
             throw new SecurityException("Invalid SQL table identifier.");
         }
@@ -418,31 +383,210 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         if (originalFilename.contains("..") || originalFilename.contains("/") || originalFilename.contains("\\")) {
             throw new SecurityException("Path traversal attempt detected in filename.");
         }
-
-        String sanitized = reconstructCleanAscii(originalFilename, "Filename").trim();
-        if (!sanitized.matches("^[a-zA-Z0-9_.-]+$") || !sanitized.toLowerCase(Locale.ROOT).endsWith(".sql")) {
-            throw new SecurityException("Filename must be a valid .sql file containing only alphanumeric, underscore, dot, or hyphen characters.");
+        String sanitized = validatePrintableAscii(originalFilename, "Filename").trim();
+        if (!VALID_UPLOAD_FILENAME.matcher(sanitized).matches()
+                || !sanitized.toLowerCase(Locale.ROOT).endsWith(".sql")) {
+            throw new SecurityException(
+                    "Filename must be a valid .sql file containing only alphanumeric, underscore, dot, or hyphen characters."
+            );
         }
         return sanitized;
     }
 
-    private String stripStringLiterals(String sql) {
-        StringBuilder out = new StringBuilder(sql.length());
-        boolean inSingleQuote = false;
-        for (int i = 0; i < sql.length(); i++) {
-            char c = sql.charAt(i);
-            if (c == '\'') {
-                if (inSingleQuote && i + 1 < sql.length() && sql.charAt(i + 1) == '\'') {
-                    i++;
-                    continue;
-                }
-                inSingleQuote = !inSingleQuote;
-                out.append(' ');
-            } else if (!inSingleQuote) {
-                out.append(c);
-            }
+    private String sanitizeForLog(String value) {
+        if (value == null) {
+            return "null";
         }
+        String sanitized = value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
+        return sanitized.length() > MAX_LOG_LENGTH
+                ? sanitized.substring(0, MAX_LOG_LENGTH) + "..."
+                : sanitized;
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
+    }
+
+    /**
+     * Strips single-quoted literals (including Oracle q'[...]' quoting),
+     * -- line comments, and /* ... *\/ block comments so keyword checks cannot be bypassed
+     * and legitimate string literals do not trigger false positives.
+     */
+    private String stripLiteralsAndComments(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int len = sql.length();
+        int i = 0;
+
+        while (i < len) {
+            char c = sql.charAt(i);
+            char next = (i + 1 < len) ? sql.charAt(i + 1) : '\0';
+
+            // Single-line comment
+            if (c == '-' && next == '-') {
+                i += 2;
+                while (i < len && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+                    i++;
+                }
+                out.append(' ');
+                continue;
+            }
+
+            // Block comment
+            if (c == '/' && next == '*') {
+                int close = sql.indexOf("*/", i + 2);
+                if (close < 0) {
+                    throw new SecurityException("Malformed SQL: unclosed block comment.");
+                }
+                i = close + 2;
+                out.append(' ');
+                continue;
+            }
+
+            // Oracle alternative quoting: q'[...]', nq'[...]', etc.
+            boolean isAltQuote = (c == 'q' || c == 'Q')
+                    && next == '\''
+                    && i + 2 < len
+                    && (i == 0
+                    || !isWordChar(sql.charAt(i - 1))
+                    || ((sql.charAt(i - 1) == 'n' || sql.charAt(i - 1) == 'N')
+                    && (i == 1 || !isWordChar(sql.charAt(i - 2)))));
+            if (isAltQuote) {
+                char openDelim = sql.charAt(i + 2);
+                char closeDelim = switch (openDelim) {
+                    case '[' -> ']';
+                    case '{' -> '}';
+                    case '(' -> ')';
+                    case '<' -> '>';
+                    default -> openDelim;
+                };
+                int close = sql.indexOf(closeDelim + "'", i + 3);
+                if (close < 0) {
+                    throw new SecurityException("Malformed SQL: unclosed Oracle alternative-quoted literal.");
+                }
+                i = close + 2;
+                out.append(' ');
+                continue;
+            }
+
+            // Standard single-quoted string literal
+            if (c == '\'') {
+                i++;
+                boolean closed = false;
+                while (i < len) {
+                    if (sql.charAt(i) == '\'') {
+                        if (i + 1 < len && sql.charAt(i + 1) == '\'') {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        closed = true;
+                        break;
+                    }
+                    i++;
+                }
+                if (!closed) {
+                    throw new SecurityException("Malformed SQL: unclosed string literal.");
+                }
+                out.append(' ');
+                continue;
+            }
+
+            out.append(c);
+            i++;
+        }
+
         return out.toString();
+    }
+
+    /**
+     * Splits a standard SQL block on semicolons while ignoring semicolons inside
+     * string literals (including Oracle q'[...]') and SQL comments.
+     */
+    private List<String> splitStandardSql(String block) {
+        List<String> parts = new ArrayList<>();
+        int len = block.length();
+        int start = 0;
+        int i = 0;
+
+        while (i < len) {
+            char c = block.charAt(i);
+            char next = (i + 1 < len) ? block.charAt(i + 1) : '\0';
+
+            if (c == '-' && next == '-') {
+                i += 2;
+                while (i < len && block.charAt(i) != '\n' && block.charAt(i) != '\r') {
+                    i++;
+                }
+                continue;
+            }
+
+            if (c == '/' && next == '*') {
+                int close = block.indexOf("*/", i + 2);
+                if (close < 0) {
+                    throw new SecurityException("Malformed SQL: unclosed block comment.");
+                }
+                i = close + 2;
+                continue;
+            }
+
+            boolean isAltQuote = (c == 'q' || c == 'Q')
+                    && next == '\''
+                    && i + 2 < len
+                    && (i == 0
+                    || !isWordChar(block.charAt(i - 1))
+                    || ((block.charAt(i - 1) == 'n' || block.charAt(i - 1) == 'N')
+                    && (i == 1 || !isWordChar(block.charAt(i - 2)))));
+            if (isAltQuote) {
+                char openDelim = block.charAt(i + 2);
+                char closeDelim = switch (openDelim) {
+                    case '[' -> ']';
+                    case '{' -> '}';
+                    case '(' -> ')';
+                    case '<' -> '>';
+                    default -> openDelim;
+                };
+                int close = block.indexOf(closeDelim + "'", i + 3);
+                if (close < 0) {
+                    throw new SecurityException("Malformed SQL: unclosed Oracle alternative-quoted literal.");
+                }
+                i = close + 2;
+                continue;
+            }
+
+            if (c == '\'') {
+                i++;
+                boolean closed = false;
+                while (i < len) {
+                    if (block.charAt(i) == '\'') {
+                        if (i + 1 < len && block.charAt(i + 1) == '\'') {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        closed = true;
+                        break;
+                    }
+                    i++;
+                }
+                if (!closed) {
+                    throw new SecurityException("Malformed SQL: unclosed string literal.");
+                }
+                continue;
+            }
+
+            if (c == ';') {
+                parts.add(block.substring(start, i));
+                start = i + 1;
+            }
+
+            i++;
+        }
+
+        if (start < len) {
+            parts.add(block.substring(start));
+        }
+
+        return parts;
     }
 
     /**
@@ -451,64 +595,32 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private Object getSafeValue(ResultSet rs, int index) throws SQLException {
-
         ResultSetMetaData meta = rs.getMetaData();
-
         int jdbcType = meta.getColumnType(index);
         String typeName = meta.getColumnTypeName(index);
 
-        /*
-         * =====================================================
-         * CLOB / NCLOB
-         * =====================================================
-         */
         if (jdbcType == java.sql.Types.CLOB
                 || jdbcType == java.sql.Types.NCLOB
                 || "CLOB".equalsIgnoreCase(typeName)
                 || "NCLOB".equalsIgnoreCase(typeName)) {
-
             return rs.getString(index);
         }
 
-        /*
-         * =====================================================
-         * LONG VARCHAR
-         * =====================================================
-         */
         if (jdbcType == java.sql.Types.LONGVARCHAR
                 || jdbcType == java.sql.Types.LONGNVARCHAR) {
-
             return rs.getString(index);
         }
 
-        /*
-         * =====================================================
-         * Normal values
-         * =====================================================
-         */
         Object value = rs.getObject(index);
-
         if (value == null) {
             return null;
         }
 
-        /*
-         * =====================================================
-         * Extra protection if Oracle still returns a CLOB
-         * =====================================================
-         */
         if (value instanceof java.sql.Clob clob) {
-            // Math.min protects against Integer overflow for CLOBs > 2GB
             return clob.getSubString(1, (int) Math.min(clob.length(), Integer.MAX_VALUE));
         }
 
-        /*
-         * =====================================================
-         * Oracle-specific fallback
-         * =====================================================
-         */
         String className = value.getClass().getName();
-
         if (className.toUpperCase(Locale.ROOT).contains("CLOB")) {
             try {
                 return rs.getString(index);
@@ -533,29 +645,23 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      */
     @Override
     public Map<String, Object> executeAdminSql(AdminSupportDTO dto, String userId, HttpServletRequest request) {
-
         Instant start = Instant.now();
         String clientIp = getClientIp(request);
-
-        String rawSql = dto.getSql() == null ? "" : reconstructCleanAscii(dto.getSql().trim(), "SQL");
+        String rawSql = "";
         Map<String, Object> response = new HashMap<>();
 
         try {
-            log.info("""
-                    
-                    ==================================================
-                    ADMIN SQL EXECUTION STARTED
-                    ==================================================
-                    userId={}
-                    clientIp={}
-                    page={}
-                    size={}
-                    ==================================================
-                    """, userId, clientIp, dto.getPage(), dto.getSize());
+            rawSql = dto.getSql() == null ? "" : validatePrintableAscii(dto.getSql().trim(), "SQL");
 
-            /* CLEAN AND PARSE SQL/PLSQL */
+            log.info(
+                    "ADMIN SQL EXECUTION STARTED | userId={} | clientIp={} | page={} | size={}",
+                    sanitizeForLog(userId),
+                    sanitizeForLog(clientIp),
+                    dto.getPage(),
+                    dto.getSize()
+            );
+
             List<String> cleanStatements = parseSqlStatements(rawSql);
-
             if (cleanStatements.isEmpty()) {
                 log.warn("Execution aborted: No valid SQL statements found after parsing and filtering.");
                 response.put("error", true);
@@ -563,44 +669,35 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 return response;
             }
 
-            /**
-             * SINGLE SELECT EVALUATION
-             */
             boolean isSingleSelect = cleanStatements.size() == 1 && isSelectQuery(cleanStatements.get(0));
             int page = dto.getPage() != null ? dto.getPage() : 0;
             int size = dto.getSize() != null ? dto.getSize() : 10;
 
-            if (page < 0 || size <= 0 || size > 1000) {
-                throw new IllegalArgumentException("Invalid pagination parameters: page must be >= 0 and size between 1 and 1000.");
+            if (page < 0 || page > MAX_PAGE || size <= 0 || size > MAX_PAGE_SIZE) {
+                throw new IllegalArgumentException(
+                        "Invalid pagination parameters: page must be between 0 and " + MAX_PAGE
+                                + " and size between 1 and " + MAX_PAGE_SIZE + "."
+                );
             }
 
-            /**
-             * EXECUTE SELECT QUERY
-             */
             if (isSingleSelect) {
                 String executableSelect = sanitizeReadOnlySql(cleanStatements.get(0));
                 log.info("Executing SINGLE SELECT statement. Pagination applied (Page: {}, Size: {})", page, size);
 
-                String countSql = """
-                        SELECT COUNT(*)
-                        FROM (
-                        """ + executableSelect + """
-                        ) CNT
-                        """;
+                String countSql = "SELECT COUNT(*) FROM (\n" + executableSelect + "\n) CNT";
                 Integer total = jdbcTemplate.queryForObject(countSql, Integer.class);
-
-                if (total == null) total = 0;
+                if (total == null) {
+                    total = 0;
+                }
                 log.info("Total rows found for SELECT query: {}", total);
 
-                int startRow = page * size;
-
-                String paginatedSql = executableSelect +
-                        " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+                long startRow = (long) page * size;
+                String paginatedSql = executableSelect + "\nOFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
 
                 List> columns = new ArrayList<>();
                 List> rawRows = new ArrayList<>();
 
-                jdbcTemplate.query(paginatedSql, rs -> {
+                jdbcTemplate.query(paginatedSql, (ResultSetExtractor<Void>) rs -> {
                     ResultSetMetaData metaData = rs.getMetaData();
                     int columnCount = metaData.getColumnCount();
 
@@ -629,42 +726,60 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 response.put("page", page);
                 response.put("size", size);
 
-                adminSupportExecutor.insertExecutionLog(UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "SUCCESS", 1, 1, 1, 0, 0, 0, 1, null, null, null, null, 1, Duration.between(start, Instant.now()).toSeconds(), rawSql);
+                adminSupportExecutor.insertExecutionLog(
+                        UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "SUCCESS",
+                        1, 1, 1, 0, 0, 0, 1, null, null, null, null,
+                        1, Duration.between(start, Instant.now()).toSeconds(), rawSql
+                );
 
                 log.info("SINGLE SELECT executed successfully. Returning {} rows to UI.", rows.size());
                 return response;
             }
 
-            /**
-             * EXECUTE DML/DDL COMMANDS
-             */
             int successCount = 0;
-            int insertCount = 0, updateCount = 0, deleteCount = 0, otherCount = 0;
+            int insertCount = 0;
+            int updateCount = 0;
+            int deleteCount = 0;
+            int otherCount = 0;
 
             log.info("Executing {} DML/DDL/PLSQL statement(s) sequentially...", cleanStatements.size());
 
             for (int i = 0; i < cleanStatements.size(); i++) {
                 String sql = sanitizeAdminStatement(cleanStatements.get(i));
-
-                log.info("Executing Statement {}/{} :\n{}", (i + 1), cleanStatements.size(), sql);
+                log.info("Executing Statement {}/{} (length={})", (i + 1), cleanStatements.size(), sql.length());
 
                 try {
                     jdbcTemplate.execute(sql);
                     successCount++;
-                    String upperSql = sql.toUpperCase(Locale.ROOT);
 
-                    if (upperSql.startsWith("INSERT")) insertCount++;
-                    else if (upperSql.startsWith("UPDATE")) updateCount++;
-                    else if (upperSql.startsWith("DELETE")) deleteCount++;
-                    else otherCount++;
+                    String upperSql = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
+                    if (upperSql.startsWith("INSERT")) {
+                        insertCount++;
+                    } else if (upperSql.startsWith("UPDATE")) {
+                        updateCount++;
+                    } else if (upperSql.startsWith("DELETE")) {
+                        deleteCount++;
+                    } else {
+                        otherCount++;
+                    }
 
                     log.info("Statement {}/{} executed successfully.", (i + 1), cleanStatements.size());
-
                 } catch (Exception e) {
                     Throwable rootCause = getRootCause(e);
-                    log.error("Execution failed at Statement {}/{}. Root Cause: {}", (i + 1), cleanStatements.size(), rootCause.getMessage());
+                    log.error(
+                            "Execution failed at Statement {}/{}. Root Cause: {}",
+                            (i + 1),
+                            cleanStatements.size(),
+                            sanitizeForLog(rootCause.getMessage())
+                    );
 
-                    adminSupportExecutor.insertExecutionLog(UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "FAILED", cleanStatements.size(), successCount, successCount, insertCount, updateCount, deleteCount, otherCount, i + 1, sql, rootCause.getClass().getSimpleName(), rootCause.getMessage(), 0, Duration.between(start, Instant.now()).toSeconds(), rawSql);
+                    adminSupportExecutor.insertExecutionLog(
+                            UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "FAILED",
+                            cleanStatements.size(), successCount, successCount,
+                            insertCount, updateCount, deleteCount, otherCount,
+                            i + 1, sql, rootCause.getClass().getSimpleName(), rootCause.getMessage(),
+                            0, Duration.between(start, Instant.now()).toSeconds(), rawSql
+                    );
 
                     response.put("error", true);
                     response.put("message", "Error at statement " + (i + 1) + " : " + rootCause.getMessage());
@@ -679,16 +794,27 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             response.put("columns", List.of(Map.of("name", "RESULT")));
             response.put("total", 1);
 
-            adminSupportExecutor.insertExecutionLog(UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "SUCCESS", successCount, successCount, successCount, insertCount, updateCount, deleteCount, otherCount, null, null, null, null, successCount, Duration.between(start, Instant.now()).toSeconds(), rawSql);
+            adminSupportExecutor.insertExecutionLog(
+                    UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "SUCCESS",
+                    successCount, successCount, successCount,
+                    insertCount, updateCount, deleteCount, otherCount,
+                    null, null, null, null,
+                    successCount, Duration.between(start, Instant.now()).toSeconds(), rawSql
+            );
 
             log.info("ALL DML/DDL/PLSQL statements executed successfully. Total Executed: {}", successCount);
             return response;
 
         } catch (Exception e) {
             Throwable rootCause = getRootCause(e);
-            log.error("ADMIN SQL EXECUTION FAILED CATASTROPHICALLY. Root Cause: {}", rootCause.getMessage(), e);
+            log.error("ADMIN SQL EXECUTION FAILED. Root Cause: {}", sanitizeForLog(rootCause.getMessage()));
 
-            adminSupportExecutor.insertExecutionLog(UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "FAILED", 0, 0, 0, 0, 0, 0, 0, null, rawSql, rootCause.getClass().getSimpleName(), rootCause.getMessage(), 0, Duration.between(start, Instant.now()).toSeconds(), rawSql);
+            adminSupportExecutor.insertExecutionLog(
+                    UUID.randomUUID().toString(), userId, clientIp, null, "COMMAND", "FAILED",
+                    0, 0, 0, 0, 0, 0, 0,
+                    null, rawSql, rootCause.getClass().getSimpleName(), rootCause.getMessage(),
+                    0, Duration.between(start, Instant.now()).toSeconds(), rawSql
+            );
 
             response.put("error", true);
             response.put("message", rootCause.getMessage());
@@ -703,40 +829,33 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      */
     private List<String> parseSqlStatements(String rawSql) {
         List<String> statements = new ArrayList<>();
-
         log.info("Starting SQL parsing. Raw input length: {}", rawSql.length());
 
-        // 1. Split by Oracle's PL/SQL block terminator (a single '/' on its own line)
         String[] blocks = rawSql.split("(?m)^\\s*/\\s*$");
         log.info("Split raw SQL into {} block(s) using PL/SQL terminator '/'", blocks.length);
 
         for (int i = 0; i < blocks.length; i++) {
             String block = blocks[i].trim();
-            if (block.isEmpty()) continue;
+            if (block.isEmpty()) {
+                continue;
+            }
 
-            // 2. Check if this block is PL/SQL
             if (isPlSqlBlock(block)) {
                 log.info("Block {} identified as PL/SQL block. Keeping intact.", i + 1);
                 statements.add(block);
             } else {
-                // 3. It's standard SQL, safely split by semicolon
-                String[] sqlStmts = block.split(";");
-                log.info("Block {} identified as standard SQL. Semicolon split yielded {} potential statements.", i + 1, sqlStmts.length);
+                List<String> sqlStmts = splitStandardSql(block);
+                log.info("Block {} identified as standard SQL. Split yielded {} potential statement(s).", i + 1, sqlStmts.size());
 
                 for (String stmt : sqlStmts) {
-                    // Remove standalone comments and trim
-                    String clean = stmt.replaceAll("(?m)^--.*", "").trim();
-
+                    String clean = stmt.replaceAll("(?m)^\\s*--.*", "").trim();
                     if (clean.isEmpty()) {
                         continue;
                     }
-
-                    // 4. Ignore Client formatting commands AND Transaction bounds
                     if (isIgnoredCommand(clean)) {
-                        log.info("SECURITY/FILTER: Ignoring restricted or client command: [{}]", clean);
+                        log.info("SECURITY/FILTER: Ignoring restricted or client command.");
                         continue;
                     }
-
                     statements.add(clean);
                 }
             }
@@ -746,51 +865,30 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         return statements;
     }
 
-    /**
-     * =========================================================
-     * Identifies Restricted and SQL*Plus Commands
-     * =========================================================
-     */
     private boolean isIgnoredCommand(String sql) {
         String upper = sql.trim().toUpperCase(Locale.ROOT);
-
-        // Ignore transaction controls since JDBC handles this
         if (upper.startsWith("COMMIT") || upper.startsWith("ROLLBACK")) {
             return true;
         }
-
-        // Ignore SQL*Plus and client formatting commands
-        return upper.startsWith("SET ") ||
-                upper.startsWith("SHOW ") ||
-                upper.startsWith("SPOOL ") ||
-                upper.startsWith("PROMPT ") ||
-                upper.equals("EXIT") ||
-                upper.equals("QUIT") ||
-                upper.equals("/");
+        return upper.startsWith("SET ")
+                || upper.startsWith("SHOW ")
+                || upper.startsWith("SPOOL ")
+                || upper.startsWith("PROMPT ")
+                || upper.equals("EXIT")
+                || upper.equals("QUIT")
+                || upper.equals("/");
     }
 
-    /**
-     * =========================================================
-     * Identifies if a string is a PL/SQL block
-     * =========================================================
-     */
     private boolean isPlSqlBlock(String sql) {
-        String normalized = sql.trim().toUpperCase(Locale.ROOT);
-
-        // Check for Anonymous blocks
+        String normalized = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
         if (normalized.startsWith("DECLARE") || normalized.startsWith("BEGIN")) {
             return true;
         }
-
-        // Check for DDL PL/SQL blocks using dotall regex (?s) to handle newlines
-        return normalized.matches("(?s)^CREATE\\s+(OR\\s+REPLACE\\s+)?(EDITIONABLE\\s+|NONEDITIONABLE\\s+)?(PROCEDURE|FUNCTION|TRIGGER|PACKAGE|TYPE).*");
+        return normalized.matches(
+                "(?s)^CREATE\\s+(OR\\s+REPLACE\\s+)?(EDITIONABLE\\s+|NONEDITIONABLE\\s+)?(PROCEDURE|FUNCTION|TRIGGER|PACKAGE|TYPE).*"
+        );
     }
 
-    /**
-     * =========================================================
-     * Extract Root Cause Exception
-     * =========================================================
-     */
     private Throwable getRootCause(Throwable e) {
         Throwable cause = e;
         while (cause.getCause() != null && cause != cause.getCause()) {
@@ -806,12 +904,11 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      */
     @Override
     public ResponseEntity<Resource> exportData(AdminSupportDTO dto, String userId, HttpServletRequest request) {
-
-        String rawSql = dto.getSql() == null ? "" : reconstructCleanAscii(dto.getSql().trim(), "SQL");
+        String rawSql = dto.getSql() == null ? "" : validatePrintableAscii(dto.getSql().trim(), "SQL");
 
         List<String> cleanStatements = parseSqlStatements(rawSql);
         if (cleanStatements.size() != 1) {
-            throw new RuntimeException("Export requires exactly one valid SELECT statement.");
+            throw new IllegalArgumentException("Export requires exactly one valid SELECT statement.");
         }
 
         String sql = sanitizeReadOnlySql(cleanStatements.get(0));
@@ -823,15 +920,12 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 ? "CSV"
                 : dto.getExportType().trim().toUpperCase(Locale.ROOT);
 
-        log.info("""
-                ==================================
-                EXPORT STARTED
-                ==================================
-                user={}
-                type={}
-                rows={}
-                ==================================
-                """, userId, exportType, count);
+        log.info(
+                "EXPORT STARTED | user={} | type={} | rows={}",
+                sanitizeForLog(userId),
+                sanitizeForLog(exportType),
+                count
+        );
 
         return switch (exportType) {
             case "EXCEL" -> exportExcel(sql);
@@ -848,59 +942,79 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      */
     @Override
     public Map<String, Object> uploadSqlFile(MultipartFile file, String userId, HttpServletRequest request) {
-
         Map<String, Object> response = new HashMap<>();
         Path basePath = new Path(HDFS_BASE_DIR);
+        File tempFile = null;
+        boolean handoffToAsync = false;
 
         try {
             if (file == null || file.isEmpty()) {
                 throw new IllegalArgumentException("Uploaded SQL file cannot be empty.");
             }
 
-            // Validate and sanitize original filename for audit logging only
+            // Original filename is validated solely for audit logging and never used in file paths
             String validatedOriginalName = sanitizeFileNameForLog(file.getOriginalFilename());
 
-            // SECURITY FIX: Use strictly server-generated UUID filenames for local temp file and HDFS path
-            // so zero user-controlled input flows into File.createTempFile or hdfsFileSystem.create
+            // Strictly server-generated UUID filename for temp file and HDFS path
             String jobId = UUID.randomUUID().toString();
             String serverFileName = "admin_script_" + jobId + ".sql";
 
-            log.info("Receiving SQL Script: {} (stored as {})", validatedOriginalName, serverFileName);
+            log.info(
+                    "Receiving SQL Script: {} (stored as {})",
+                    sanitizeForLog(validatedOriginalName),
+                    serverFileName
+            );
 
-            File tempFile = File.createTempFile("admin_script_", ".sql");
+            tempFile = Files.createTempFile("admin_script_", ".sql").toFile();
             Path filePath = new Path(basePath, serverFileName);
 
-            // Transfer multipart payload to physical temp file
+            String resolvedPath = filePath.toUri().getPath();
+            if (resolvedPath == null
+                    || !resolvedPath.startsWith(HDFS_BASE_DIR + "/")
+                    || resolvedPath.contains("..")) {
+                throw new SecurityException("Resolved HDFS path escapes base directory.");
+            }
+
             file.transferTo(tempFile);
 
-            // 1. BACKUP TO HDFS SYNCHRONOUSLY FIRST
-            if (!hdfsFileSystem.exists(basePath)) {
-                hdfsFileSystem.mkdirs(basePath);
-            }
-            try (InputStream in = new FileInputStream(tempFile);
-                 FSDataOutputStream out = hdfsFileSystem.create(filePath)) {
-                IOUtils.copyBytes(in, out, 4096, true);
+            boolean backupSucceeded = false;
+            try {
+                if (!hdfsFileSystem.exists(basePath)) {
+                    hdfsFileSystem.mkdirs(basePath);
+                }
+                try (InputStream in = new FileInputStream(tempFile);
+                     FSDataOutputStream out = hdfsFileSystem.create(filePath)) {
+                    IOUtils.copyBytes(in, out, 4096, true);
+                }
+                backupSucceeded = true;
             } catch (Exception hdfsEx) {
-                log.error("HDFS Backup failed, but proceeding with execution", hdfsEx);
+                log.error("HDFS Backup failed, proceeding with execution: {}", sanitizeForLog(hdfsEx.getMessage()));
             }
 
-            log.info("HDFS Backup Success and proceeding with execution");
-            log.info("HDFS Filename: {}", serverFileName);
-            log.info("HDFS filePath: {}", filePath);
+            if (backupSucceeded) {
+                log.info("HDFS Backup succeeded | fileName={} | filePath={}", serverFileName, filePath);
+            }
 
-            // 2. PASS TO ASYNC EXECUTOR
             adminSupportExecutor.executeScriptAsync(tempFile, jobId, userId, getClientIp(request), serverFileName);
+            handoffToAsync = true;
 
             response.put("jobId", jobId);
             response.put("status", "STARTED");
-
             return response;
 
         } catch (Exception e) {
-            log.error("Failed to initialize script upload process", e);
+            log.error("Failed to initialize script upload process: {}", sanitizeForLog(e.getMessage()));
             response.put("error", true);
             response.put("message", e.getMessage());
             return response;
+        } finally {
+            if (!handoffToAsync && tempFile != null) {
+                try {
+                    Files.deleteIfExists(tempFile.toPath());
+                } catch (Exception cleanupEx) {
+                    log.error("FAILED TO CLEAN UP TEMP FILE: {}", sanitizeForLog(cleanupEx.getMessage()));
+                }
+            }
         }
     }
 
@@ -911,6 +1025,9 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      */
     @Override
     public Map<String, Object> getJobStatus(String jobId) {
+        if (jobId == null || !UUID_PATTERN.matcher(jobId).matches()) {
+            return Map.of("status", "NOT_FOUND");
+        }
         Map<String, Object> status = AdminSupportExecutor.JOB_STATUS.get(jobId);
         if (status == null) {
             return Map.of("status", "NOT_FOUND");
@@ -918,55 +1035,33 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         return new LinkedHashMap<>(status);
     }
 
-    /**
-     * =========================================================
-     * EXTRACT CLIENT IP
-     * =========================================================
-     */
     private String getClientIp(HttpServletRequest request) {
         String xfHeader = request.getHeader("X-Forwarded-For");
-        if (xfHeader == null || xfHeader.isEmpty() || "unknown".equalsIgnoreCase(xfHeader)) {
+        if (xfHeader == null || xfHeader.isBlank() || "unknown".equalsIgnoreCase(xfHeader)) {
             return request.getRemoteAddr();
         }
         return xfHeader.split(",")[0].trim();
     }
 
-    /**
-     * =========================================================
-     * Check SELECT Query
-     * =========================================================
-     */
     private boolean isSelectQuery(String sql) {
         if (sql == null || sql.isBlank()) {
             return false;
         }
-        String normalized = sql.trim().toUpperCase(Locale.ROOT);
+        String normalized = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
         return normalized.startsWith("SELECT") || normalized.startsWith("WITH");
     }
 
-    /**
-     * =========================================================
-     * Validating Export Limit
-     * =========================================================
-     */
     private long validateExportLimit(String sql) {
         String safeSql = sanitizeReadOnlySql(sql);
-        String countSql = """
-                SELECT COUNT(*)
-                FROM (
-                """ + safeSql + """
-                ) CNT
-                """;
+        String countSql = "SELECT COUNT(*) FROM (\n" + safeSql + "\n) CNT";
         Long count = jdbcTemplate.queryForObject(countSql, Long.class);
 
         if (count == null) {
             count = 0L;
         }
-
         if (count > MAX_EXPORT_LIMIT) {
-            throw new RuntimeException("Export limit exceeded. Maximum " + MAX_EXPORT_LIMIT + " rows allowed.");
+            throw new IllegalStateException("Export limit exceeded. Maximum " + MAX_EXPORT_LIMIT + " rows allowed.");
         }
-
         return count;
     }
 
@@ -976,15 +1071,16 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private String buildInsertStatement(String tableName, ResultSet rs) throws Exception {
-
         ResultSetMetaData meta = rs.getMetaData();
         StringBuilder columns = new StringBuilder();
         StringBuilder values = new StringBuilder();
 
         int count = meta.getColumnCount();
-
         for (int i = 1; i <= count; i++) {
             String column = meta.getColumnName(i);
+            if (!VALID_ORACLE_COLUMN.matcher(column).matches()) {
+                throw new SecurityException("Invalid column name for INSERT export: " + column);
+            }
             String columnType = meta.getColumnTypeName(i);
 
             Object value = getSafeValue(rs, i);
@@ -992,27 +1088,28 @@ public class AdminSupportServiceImpl implements AdminSupportService {
 
             if (value == null) {
                 values.append("NULL");
-            } else if (columnType.equalsIgnoreCase("NUMBER") ||
-                    columnType.equalsIgnoreCase("INTEGER") ||
-                    columnType.equalsIgnoreCase("FLOAT") ||
-                    columnType.equalsIgnoreCase("BINARY_FLOAT") ||
-                    columnType.equalsIgnoreCase("BINARY_DOUBLE")) {
-
-                values.append(value.toString());
-
-            } else if (columnType.contains("TIMESTAMP")) {
-
+            } else if (columnType.equalsIgnoreCase("NUMBER")
+                    || columnType.equalsIgnoreCase("INTEGER")
+                    || columnType.equalsIgnoreCase("FLOAT")
+                    || columnType.equalsIgnoreCase("BINARY_FLOAT")
+                    || columnType.equalsIgnoreCase("BINARY_DOUBLE")) {
+                values.append(value);
+            } else if (columnType.toUpperCase(Locale.ROOT).contains("TIMESTAMP")) {
                 Timestamp ts = rs.getTimestamp(i);
-                String formatted = ts.toLocalDateTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-                values.append("TO_TIMESTAMP('").append(formatted).append("','YYYY-MM-DD HH24:MI:SS')");
-
+                if (ts == null) {
+                    values.append("NULL");
+                } else {
+                    String formatted = ts.toLocalDateTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+                    values.append("TO_TIMESTAMP('").append(formatted).append("','YYYY-MM-DD HH24:MI:SS')");
+                }
             } else if ("DATE".equalsIgnoreCase(columnType)) {
-
                 java.sql.Date date = rs.getDate(i);
-                values.append("TO_DATE('").append(date).append("','YYYY-MM-DD')");
-
+                if (date == null) {
+                    values.append("NULL");
+                } else {
+                    values.append("TO_DATE('").append(date).append("','YYYY-MM-DD')");
+                }
             } else {
-
                 values.append("'").append(value.toString().replace("'", "''")).append("'");
             }
 
@@ -1030,15 +1127,13 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private ResponseEntity<Resource> exportInsert(String sql, String rawTableName) {
-
         String safeSql = sanitizeReadOnlySql(sql);
         String safeTableName = sanitizeSqlIdentifier(rawTableName);
-
         StringBuilder script = new StringBuilder();
 
         jdbcTemplate.query(
                 connection -> {
-                    var ps = connection.prepareStatement(safeSql);
+                    PreparedStatement ps = connection.prepareStatement(safeSql);
                     ps.setFetchSize(FETCH_SIZE);
                     return ps;
                 },
@@ -1048,7 +1143,8 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
-                });
+                }
+        );
 
         byte[] bytes = script.toString().getBytes(StandardCharsets.UTF_8);
         return downloadFile(bytes, safeTableName + ".sql", MediaType.TEXT_PLAIN_VALUE);
@@ -1060,21 +1156,17 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private ResponseEntity<Resource> exportExcel(String sql) {
-
         String safeSql = sanitizeReadOnlySql(sql);
+        SXSSFWorkbook workbook = new SXSSFWorkbook(EXCEL_WINDOW_SIZE);
 
-        try (
-                SXSSFWorkbook workbook = new SXSSFWorkbook(EXCEL_WINDOW_SIZE);
-                ByteArrayOutputStream out = new ByteArrayOutputStream()
-        ) {
-
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             workbook.setCompressTempFiles(true);
             SXSSFSheet sheet = workbook.createSheet("Export");
             AtomicInteger rowNum = new AtomicInteger(0);
 
             jdbcTemplate.query(
                     connection -> {
-                        var ps = connection.prepareStatement(safeSql);
+                        PreparedStatement ps = connection.prepareStatement(safeSql);
                         ps.setFetchSize(FETCH_SIZE);
                         return ps;
                     },
@@ -1092,7 +1184,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                             }
 
                             Row row = sheet.createRow(rowNum.getAndIncrement());
-
                             for (int i = 1; i <= cols; i++) {
                                 Object value = getSafeValue(rs, i);
                                 row.createCell(i - 1).setCellValue(value == null ? "" : value.toString());
@@ -1104,15 +1195,24 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                         } catch (Exception e) {
                             throw new RuntimeException(e);
                         }
-                    });
+                    }
+            );
 
             workbook.write(out);
-            workbook.dispose();
-
-            return downloadFile(out.toByteArray(), "export.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-
+            return downloadFile(
+                    out.toByteArray(),
+                    "export.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            );
         } catch (Exception e) {
             throw new RuntimeException("Excel export failed", e);
+        } finally {
+            workbook.dispose();
+            try {
+                workbook.close();
+            } catch (Exception closeEx) {
+                log.warn("Failed to close SXSSFWorkbook: {}", sanitizeForLog(closeEx.getMessage()));
+            }
         }
     }
 
@@ -1130,11 +1230,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 int cols = meta.getColumnCount();
                 Map<String, Object> map = new LinkedHashMap<>();
                 for (int i = 1; i <= cols; i++) {
-                    try {
-                        map.put(meta.getColumnLabel(i), getSafeValue(rs, i));
-                    } catch (SQLException e) {
-                        throw new RuntimeException(e);
-                    }
+                    map.put(meta.getColumnLabel(i), getSafeValue(rs, i));
                 }
                 return map;
             });
@@ -1143,7 +1239,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
             byte[] bytes = mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(rows);
             return downloadFile(bytes, "export.json", MediaType.APPLICATION_JSON_VALUE);
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            throw new RuntimeException("JSON export failed", e);
         }
     }
 
@@ -1153,14 +1249,13 @@ public class AdminSupportServiceImpl implements AdminSupportService {
      * =========================================================
      */
     private ResponseEntity<Resource> exportCsv(String sql) {
-
         String safeSql = sanitizeReadOnlySql(sql);
         StringBuilder csv = new StringBuilder(1024 * 1024);
         final boolean[] headerWritten = {false};
 
         jdbcTemplate.query(
                 connection -> {
-                    var ps = connection.prepareStatement(safeSql);
+                    PreparedStatement ps = connection.prepareStatement(safeSql);
                     ps.setFetchSize(FETCH_SIZE);
                     return ps;
                 },
@@ -1169,7 +1264,6 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                         ResultSetMetaData meta = rs.getMetaData();
                         int cols = meta.getColumnCount();
 
-                        /* HEADER */
                         if (!headerWritten[0]) {
                             for (int i = 1; i <= cols; i++) {
                                 if (i > 1) {
@@ -1181,61 +1275,44 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                             headerWritten[0] = true;
                         }
 
-                        /* DATA */
                         for (int i = 1; i <= cols; i++) {
                             if (i > 1) {
                                 csv.append(",");
                             }
                             csv.append(csvEscape(getSafeValue(rs, i)));
                         }
-
                         csv.append("\n");
                     } catch (SQLException e) {
                         throw new RuntimeException(e);
                     }
-                });
+                }
+        );
 
         return downloadFile(csv.toString().getBytes(StandardCharsets.UTF_8), "export.csv", "text/csv");
     }
 
-    /**
-     * =========================================================
-     * Helper Method for Exporting data to CSV
-     * =========================================================
-     */
     private String csvEscape(Object value) {
         if (value == null) {
             return "";
         }
-
         String text = value.toString();
-
-        if (text.contains(",")
-                || text.contains("\"")
-                || text.contains("\n")
-                || text.contains("\r")) {
-
+        if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {
             text = text.replace("\"", "\"\"");
             return "\"" + text + "\"";
         }
         return text;
     }
 
-    /**
-     * =========================================================
-     * Download File Helper
-     * =========================================================
-     */
     private ResponseEntity<Resource> downloadFile(byte[] data, String fileName, String contentType) {
+        String safeFileName = fileName.replaceAll("[\\r\\n\"\\\\/]", "_");
         ByteArrayResource resource = new ByteArrayResource(data);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + fileName)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + safeFileName + "\"")
                 .contentLength(data.length)
                 .contentType(MediaType.parseMediaType(contentType))
                 .body(resource);
     }
 }
-
 
 package com.fincore.transactions_service.service;
 
@@ -1245,11 +1322,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import javax.sql.DataSource;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -1273,6 +1352,7 @@ public class AdminSupportExecutor {
     private static final int COMMIT_BATCH_SIZE = 1000; // Do not exceed 1000 for Oracle JDBC
     private static final int STATUS_UPDATE_INTERVAL = 1000;
     private static final int LOG_INTERVAL = 5000;
+    private static final int MAX_LOG_LENGTH = 200;
 
     private static final Pattern FORBIDDEN_DANGEROUS_SQL = Pattern.compile(
             "\\b(ALTER\\s+SYSTEM|ALTER\\s+DATABASE|DROP\\s+DATABASE|GRANT|REVOKE|UTL_FILE|UTL_HTTP|UTL_TCP|UTL_SMTP|DBMS_SCHEDULER|DBMS_PIPE|DBMS_ADVISOR|DBMS_XMLQUERY|DBMS_LDAP|EXECUTE\\s+IMMEDIATE)\\b",
@@ -1283,149 +1363,123 @@ public class AdminSupportExecutor {
 
     /**
      * =========================================================
-     * SECURITY FIX: Constant-Literal Reconstruction & SQL Guard
+     * SQL VALIDATION HELPERS
      * =========================================================
      */
     private String sanitizeSqlStatement(String sql) {
         if (sql == null || sql.isBlank()) {
             return sql;
         }
-
-        StringBuilder clean = new StringBuilder(sql.length());
         for (int i = 0; i < sql.length(); i++) {
-            clean.append(mapAllowedChar(sql.charAt(i)));
+            char ch = sql.charAt(i);
+            boolean allowed = ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x20 && ch <= 0x7E);
+            if (!allowed) {
+                throw new SecurityException("SQL file contains invalid, non-printable, or non-ASCII characters.");
+            }
         }
 
-        String sanitized = clean.toString();
-        String withoutLiterals = stripStringLiterals(sanitized);
-        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiterals).find()) {
+        String withoutLiteralsOrComments = stripLiteralsAndComments(sql);
+        if (FORBIDDEN_DANGEROUS_SQL.matcher(withoutLiteralsOrComments).find()) {
             throw new SecurityException("SQL file contains restricted system or privilege-escalation commands.");
         }
 
-        return sanitized;
+        return sql;
     }
 
-    private static String mapAllowedChar(char ch) {
-        return switch (ch) {
-            case '\t' -> "\t";
-            case '\n' -> "\n";
-            case '\r' -> "\r";
-            case ' ' -> " ";
-            case '!' -> "!";
-            case '"' -> "\"";
-            case '#' -> "#";
-            case '$' -> "$";
-            case '%' -> "%";
-            case '&' -> "&";
-            case '\'' -> "'";
-            case '(' -> "(";
-            case ')' -> ")";
-            case '*' -> "*";
-            case '+' -> "+";
-            case ',' -> ",";
-            case '-' -> "-";
-            case '.' -> ".";
-            case '/' -> "/";
-            case '0' -> "0";
-            case '1' -> "1";
-            case '2' -> "2";
-            case '3' -> "3";
-            case '4' -> "4";
-            case '5' -> "5";
-            case '6' -> "6";
-            case '7' -> "7";
-            case '8' -> "8";
-            case '9' -> "9";
-            case ':' -> ":";
-            case ';' -> ";";
-            case '<' -> "<";
-            case '=' -> "=";
-            case '>' -> ">";
-            case '?' -> "?";
-            case '@' -> "@";
-            case 'A' -> "A";
-            case 'B' -> "B";
-            case 'C' -> "C";
-            case 'D' -> "D";
-            case 'E' -> "E";
-            case 'F' -> "F";
-            case 'G' -> "G";
-            case 'H' -> "H";
-            case 'I' -> "I";
-            case 'J' -> "J";
-            case 'K' -> "K";
-            case 'L' -> "L";
-            case 'M' -> "M";
-            case 'N' -> "N";
-            case 'O' -> "O";
-            case 'P' -> "P";
-            case 'Q' -> "Q";
-            case 'R' -> "R";
-            case 'S' -> "S";
-            case 'T' -> "T";
-            case 'U' -> "U";
-            case 'V' -> "V";
-            case 'W' -> "W";
-            case 'X' -> "X";
-            case 'Y' -> "Y";
-            case 'Z' -> "Z";
-            case '[' -> "[";
-            case '\\' -> "\\";
-            case ']' -> "]";
-            case '^' -> "^";
-            case '_' -> "_";
-            case '`' -> "`";
-            case 'a' -> "a";
-            case 'b' -> "b";
-            case 'c' -> "c";
-            case 'd' -> "d";
-            case 'e' -> "e";
-            case 'f' -> "f";
-            case 'g' -> "g";
-            case 'h' -> "h";
-            case 'i' -> "i";
-            case 'j' -> "j";
-            case 'k' -> "k";
-            case 'l' -> "l";
-            case 'm' -> "m";
-            case 'n' -> "n";
-            case 'o' -> "o";
-            case 'p' -> "p";
-            case 'q' -> "q";
-            case 'r' -> "r";
-            case 's' -> "s";
-            case 't' -> "t";
-            case 'u' -> "u";
-            case 'v' -> "v";
-            case 'w' -> "w";
-            case 'x' -> "x";
-            case 'y' -> "y";
-            case 'z' -> "z";
-            case '{' -> "{";
-            case '|' -> "|";
-            case '}' -> "}";
-            case '~' -> "~";
-            default -> throw new SecurityException("SQL file contains invalid, non-printable, or restricted characters.");
-        };
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
     }
 
-    private String stripStringLiterals(String sql) {
+    private String stripLiteralsAndComments(String sql) {
         StringBuilder out = new StringBuilder(sql.length());
-        boolean inSingleQuote = false;
-        for (int i = 0; i < sql.length(); i++) {
+        int len = sql.length();
+        int i = 0;
+
+        while (i < len) {
             char c = sql.charAt(i);
-            if (c == '\'') {
-                if (inSingleQuote && i + 1 < sql.length() && sql.charAt(i + 1) == '\'') {
+            char next = (i + 1 < len) ? sql.charAt(i + 1) : '\0';
+
+            if (c == '-' && next == '-') {
+                i += 2;
+                while (i < len && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
                     i++;
-                    continue;
                 }
-                inSingleQuote = !inSingleQuote;
                 out.append(' ');
-            } else if (!inSingleQuote) {
-                out.append(c);
+                continue;
             }
+
+            if (c == '/' && next == '*') {
+                int close = sql.indexOf("*/", i + 2);
+                if (close < 0) {
+                    throw new SecurityException("Malformed SQL: unclosed block comment.");
+                }
+                i = close + 2;
+                out.append(' ');
+                continue;
+            }
+
+            boolean isAltQuote = (c == 'q' || c == 'Q')
+                    && next == '\''
+                    && i + 2 < len
+                    && (i == 0
+                    || !isWordChar(sql.charAt(i - 1))
+                    || ((sql.charAt(i - 1) == 'n' || sql.charAt(i - 1) == 'N')
+                    && (i == 1 || !isWordChar(sql.charAt(i - 2)))));
+            if (isAltQuote) {
+                char openDelim = sql.charAt(i + 2);
+                char closeDelim = switch (openDelim) {
+                    case '[' -> ']';
+                    case '{' -> '}';
+                    case '(' -> ')';
+                    case '<' -> '>';
+                    default -> openDelim;
+                };
+                int close = sql.indexOf(closeDelim + "'", i + 3);
+                if (close < 0) {
+                    throw new SecurityException("Malformed SQL: unclosed Oracle alternative-quoted literal.");
+                }
+                i = close + 2;
+                out.append(' ');
+                continue;
+            }
+
+            if (c == '\'') {
+                i++;
+                boolean closed = false;
+                while (i < len) {
+                    if (sql.charAt(i) == '\'') {
+                        if (i + 1 < len && sql.charAt(i + 1) == '\'') {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        closed = true;
+                        break;
+                    }
+                    i++;
+                }
+                if (!closed) {
+                    throw new SecurityException("Malformed SQL: unclosed string literal.");
+                }
+                out.append(' ');
+                continue;
+            }
+
+            out.append(c);
+            i++;
         }
+
         return out.toString();
+    }
+
+    private String sanitizeForLog(String value) {
+        if (value == null) {
+            return "null";
+        }
+        String sanitized = value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
+        return sanitized.length() > MAX_LOG_LENGTH
+                ? sanitized.substring(0, MAX_LOG_LENGTH) + "..."
+                : sanitized;
     }
 
     public List> cleanOracleRows(List> rawRows) {
@@ -1440,7 +1494,7 @@ public class AdminSupportExecutor {
                     } else if (value instanceof java.sql.Timestamp ts) {
                         cleanRow.put(entry.getKey(), ts.toLocalDateTime().toString());
                     } else if (value instanceof java.sql.Clob clob) {
-                        cleanRow.put(entry.getKey(), clob.getSubString(1, (int) clob.length()));
+                        cleanRow.put(entry.getKey(), clob.getSubString(1, (int) Math.min(clob.length(), Integer.MAX_VALUE)));
                     } else if (value instanceof java.io.InputStream) {
                         cleanRow.put(entry.getKey(), "[BLOB DATA]");
                     } else if (value != null && value.getClass().getName().startsWith("oracle.sql.")) {
@@ -1457,7 +1511,13 @@ public class AdminSupportExecutor {
         return rows;
     }
 
-    public void insertExecutionLog(String jobId, String userId, String clientIp, String fileName, String executionType, String status, long totalStatements, int processedCount, int executedCount, int insertCount, int updateCount, int deleteCount, int otherCount, Integer failedStatementNumber, String failedSql, String exceptionType, String exceptionMessage, long executionSpeed, long elapsedSeconds, String sqlText) {
+    public void insertExecutionLog(
+            String jobId, String userId, String clientIp, String fileName,
+            String executionType, String status, long totalStatements,
+            int processedCount, int executedCount, int insertCount,
+            int updateCount, int deleteCount, int otherCount,
+            Integer failedStatementNumber, String failedSql, String exceptionType,
+            String exceptionMessage, long executionSpeed, long elapsedSeconds, String sqlText) {
         try {
             jdbcTemplate.update("""
                     INSERT INTO ADMIN_SUPPORT_LOG
@@ -1473,17 +1533,26 @@ public class AdminSupportExecutor {
                         ADMIN_SUPPORT_LOG_SEQ.NEXTVAL,
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, SYSTIMESTAMP
                     )
-                    """, jobId, userId, clientIp, fileName, executionType, status, totalStatements, executedCount, insertCount, updateCount, deleteCount, otherCount, failedStatementNumber, failedSql, exceptionType, exceptionMessage, executionSpeed, elapsedSeconds, sqlText);
+                    """,
+                    jobId, userId, clientIp, fileName, executionType, status,
+                    totalStatements, executedCount, insertCount, updateCount,
+                    deleteCount, otherCount, failedStatementNumber, failedSql,
+                    exceptionType, exceptionMessage, executionSpeed, elapsedSeconds, sqlText
+            );
         } catch (Exception e) {
-            log.error("FAILED TO INSERT LOG", e);
+            log.error("FAILED TO INSERT LOG: {}", sanitizeForLog(e.getMessage()));
         }
     }
 
     /**
-     * CENTRALIZED STATUS UPDATER (Fixes the Speed/ETA bug)
+     * CENTRALIZED STATUS UPDATER
      */
-    private void updateJobStatus(String jobId, Instant start, long totalBytes, long bytesRead, int processedCount, int executedCount, int insertCount, int updateCount, int deleteCount, int otherCount, int lineNumber, String message) {
-        Map<String, Object> statusMap = JOB_STATUS.getOrDefault(jobId, new ConcurrentHashMap<>());
+    private void updateJobStatus(
+            String jobId, Instant start, long totalBytes, long bytesRead,
+            int processedCount, int executedCount, int insertCount,
+            int updateCount, int deleteCount, int otherCount,
+            int lineNumber, String message) {
+        Map<String, Object> statusMap = JOB_STATUS.computeIfAbsent(jobId, k -> new ConcurrentHashMap<>());
 
         int progress = totalBytes == 0 ? 0 : (int) ((bytesRead * 100) / totalBytes);
         long estimatedTotalStatements = bytesRead == 0 ? 0 : (totalBytes * processedCount) / bytesRead;
@@ -1492,7 +1561,6 @@ public class AdminSupportExecutor {
         long elapsedMillis = Duration.between(start, Instant.now()).toMillis();
         long elapsedSeconds = Math.max(elapsedMillis / 1000, 1);
 
-        // TRUE SPEED: Calculated using actual database executions, not string parsing
         long executionSpeed = (executedCount * 1000L) / Math.max(elapsedMillis, 1);
         long etaSeconds = executionSpeed == 0 ? 0 : pendingStatements / executionSpeed;
 
@@ -1509,169 +1577,224 @@ public class AdminSupportExecutor {
         statusMap.put("elapsedSeconds", elapsedSeconds);
         statusMap.put("currentLine", lineNumber);
         statusMap.put("message", message);
-
-        JOB_STATUS.put(jobId, statusMap);
     }
 
     @Async("sqlTaskExecutor")
     public void executeScriptAsync(File sqlFile, String jobId, String userId, String clientIp, String hdfsFilename) {
         Instant start = Instant.now();
-        log.info("Starting processing for file: {}", hdfsFilename);
+        log.info("Starting processing for file: {} | jobId={}", sanitizeForLog(hdfsFilename), sanitizeForLog(jobId));
 
         long startedAt = System.currentTimeMillis();
-        long totalBytes = sqlFile.length();
-        long bytesRead = 0;
+        long totalBytes = sqlFile == null ? 0L : sqlFile.length();
+        long bytesRead = 0L;
 
-        int processedCount = 0, executedCount = 0, insertCount = 0, updateCount = 0;
-        int deleteCount = 0, otherCount = 0, failedLine = 0;
+        int processedCount = 0;
+        int executedCount = 0;
+        int insertCount = 0;
+        int updateCount = 0;
+        int deleteCount = 0;
+        int otherCount = 0;
+        int failedLine = 0;
         String failedSql = null;
 
-        // Initialize Map
         Map<String, Object> initMap = new ConcurrentHashMap<>();
         initMap.put("jobId", jobId);
         initMap.put("status", "RUNNING");
         initMap.put("startedAt", startedAt);
         JOB_STATUS.put(jobId, initMap);
 
-        try (Connection connection = jdbcTemplate.getDataSource().getConnection();
-             Statement statement = connection.createStatement();
-             BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
-
-            connection.setAutoCommit(false);
-            statement.setFetchSize(500);
-            statement.setQueryTimeout(0);
-
-            StringBuilder sqlBuilder = new StringBuilder();
-            String line;
-            int lineNumber = 0;
-            int batchCounter = 0;
-
-            while ((line = reader.readLine()) != null) {
-                lineNumber++;
-                bytesRead += line.length() + 1; // Zero-allocation byte tracking
-
-                if (lineNumber == 1 && line.startsWith("\uFEFF")) {
-                    line = line.substring(1);
-                }
-
-                line = line.trim();
-                if (line.isEmpty() || line.startsWith("--")) continue;
-
-                sqlBuilder.append(line).append(" ");
-
-                if (line.endsWith(";")) {
-                    String rawStatement = sqlBuilder.toString().trim();
-                    while (rawStatement.endsWith(";")) {
-                        rawStatement = rawStatement.substring(0, rawStatement.length() - 1).trim();
-                    }
-
-                    sqlBuilder.setLength(0);
-
-                    // SECURITY FIX: Reconstruct clean untainted SQL before JDBC execution
-                    String sql = sanitizeSqlStatement(rawStatement);
-
-                    failedSql = sql;
-                    failedLine = lineNumber;
-                    processedCount++;
-
-                    String upperSql = sql.toUpperCase(Locale.ROOT);
-                    if (upperSql.startsWith("INSERT")) insertCount++;
-                    else if (upperSql.startsWith("UPDATE")) updateCount++;
-                    else if (upperSql.startsWith("DELETE")) deleteCount++;
-                    else otherCount++;
-
-                    boolean isDDL = upperSql.startsWith("CREATE") || upperSql.startsWith("ALTER") || upperSql.startsWith("DROP") || upperSql.startsWith("TRUNCATE");
-
-                    if (isDDL) {
-                        if (batchCounter > 0) {
-                            int[] result = statement.executeBatch();
-                            connection.commit();
-                            statement.clearBatch();
-                            executedCount += result.length;
-                            batchCounter = 0;
-                            // Update UI immediately after flush
-                            updateJobStatus(jobId, start, totalBytes, bytesRead, processedCount, executedCount, insertCount, updateCount, deleteCount, otherCount, lineNumber, "Flushed batch before DDL");
-                        }
-                        statement.execute(sql);
-                        connection.commit();
-                        executedCount++;
-                    } else {
-                        statement.addBatch(sql);
-                        batchCounter++;
-
-                        if (batchCounter >= COMMIT_BATCH_SIZE) {
-                            int[] result = statement.executeBatch();
-                            connection.commit();
-                            statement.clearBatch();
-                            executedCount += result.length;
-                            batchCounter = 0;
-
-                            // Update UI immediately after successful DB transaction
-                            updateJobStatus(jobId, start, totalBytes, bytesRead, processedCount, executedCount, insertCount, updateCount, deleteCount, otherCount, lineNumber, "Executing DB Batch...");
-                        }
-                    }
-
-                    // Periodic read tracking (in case of massive files between batches)
-                    if (processedCount % STATUS_UPDATE_INTERVAL == 0) {
-                        updateJobStatus(jobId, start, totalBytes, bytesRead, processedCount, executedCount, insertCount, updateCount, deleteCount, otherCount, lineNumber, "Parsing file into memory...");
-                    }
-
-                    if (processedCount % LOG_INTERVAL == 0) {
-                        log.info("Job: {} -> Processed: {}, Executed: {}", jobId, processedCount, executedCount);
-                    }
-                }
+        try {
+            if (sqlFile == null || !sqlFile.isFile()) {
+                throw new IllegalArgumentException("SQL script file is missing or unreadable.");
+            }
+            DataSource dataSource = jdbcTemplate.getDataSource();
+            if (dataSource == null) {
+                throw new IllegalStateException("DataSource is not configured.");
             }
 
-            // FINAL BATCH FLUSH
-            if (batchCounter > 0) {
-                int[] result = statement.executeBatch();
-                connection.commit();
-                statement.clearBatch();
-                executedCount += result.length;
+            try (Connection connection = dataSource.getConnection();
+                 Statement statement = connection.createStatement();
+                 BufferedReader reader = new BufferedReader(
+                         new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
+
+                connection.setAutoCommit(false);
+                try {
+                    statement.setFetchSize(500);
+                    statement.setQueryTimeout(0);
+
+                    StringBuilder sqlBuilder = new StringBuilder();
+                    String line;
+                    int lineNumber = 0;
+                    int batchCounter = 0;
+
+                    while ((line = reader.readLine()) != null) {
+                        lineNumber++;
+                        bytesRead += line.length() + 1L;
+
+                        if (lineNumber == 1 && line.startsWith("\uFEFF")) {
+                            line = line.substring(1);
+                        }
+
+                        line = line.trim();
+                        if (line.isEmpty() || line.startsWith("--")) {
+                            continue;
+                        }
+
+                        sqlBuilder.append(line).append(" ");
+
+                        if (line.endsWith(";")) {
+                            String rawStatement = sqlBuilder.toString().trim();
+                            while (rawStatement.endsWith(";")) {
+                                rawStatement = rawStatement.substring(0, rawStatement.length() - 1).trim();
+                            }
+                            sqlBuilder.setLength(0);
+
+                            if (rawStatement.isEmpty()) {
+                                continue;
+                            }
+
+                            String sql = sanitizeSqlStatement(rawStatement);
+                            failedSql = sql;
+                            failedLine = lineNumber;
+                            processedCount++;
+
+                            String upperSql = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
+                            if (upperSql.startsWith("INSERT")) {
+                                insertCount++;
+                            } else if (upperSql.startsWith("UPDATE")) {
+                                updateCount++;
+                            } else if (upperSql.startsWith("DELETE")) {
+                                deleteCount++;
+                            } else {
+                                otherCount++;
+                            }
+
+                            boolean isDDL = upperSql.startsWith("CREATE")
+                                    || upperSql.startsWith("ALTER")
+                                    || upperSql.startsWith("DROP")
+                                    || upperSql.startsWith("TRUNCATE");
+
+                            if (isDDL) {
+                                if (batchCounter > 0) {
+                                    int[] result = statement.executeBatch();
+                                    connection.commit();
+                                    statement.clearBatch();
+                                    executedCount += result.length;
+                                    batchCounter = 0;
+                                    updateJobStatus(
+                                            jobId, start, totalBytes, bytesRead,
+                                            processedCount, executedCount, insertCount, updateCount,
+                                            deleteCount, otherCount, lineNumber, "Flushed batch before DDL"
+                                    );
+                                }
+                                statement.execute(sql);
+                                connection.commit();
+                                executedCount++;
+                            } else {
+                                statement.addBatch(sql);
+                                batchCounter++;
+
+                                if (batchCounter >= COMMIT_BATCH_SIZE) {
+                                    int[] result = statement.executeBatch();
+                                    connection.commit();
+                                    statement.clearBatch();
+                                    executedCount += result.length;
+                                    batchCounter = 0;
+                                    updateJobStatus(
+                                            jobId, start, totalBytes, bytesRead,
+                                            processedCount, executedCount, insertCount, updateCount,
+                                            deleteCount, otherCount, lineNumber, "Executing DB Batch..."
+                                    );
+                                }
+                            }
+
+                            if (processedCount % STATUS_UPDATE_INTERVAL == 0) {
+                                updateJobStatus(
+                                        jobId, start, totalBytes, bytesRead,
+                                        processedCount, executedCount, insertCount, updateCount,
+                                        deleteCount, otherCount, lineNumber, "Parsing file into memory..."
+                                );
+                            }
+
+                            if (processedCount % LOG_INTERVAL == 0) {
+                                log.info("Job: {} -> Processed: {}, Executed: {}", sanitizeForLog(jobId), processedCount, executedCount);
+                            }
+                        }
+                    }
+
+                    if (batchCounter > 0) {
+                        int[] result = statement.executeBatch();
+                        connection.commit();
+                        statement.clearBatch();
+                        executedCount += result.length;
+                    }
+                } catch (Exception txEx) {
+                    try {
+                        connection.rollback();
+                    } catch (Exception rollbackEx) {
+                        log.error("FAILED TO ROLLBACK TRANSACTION: {}", sanitizeForLog(rollbackEx.getMessage()));
+                    }
+                    throw txEx;
+                } finally {
+                    try {
+                        connection.setAutoCommit(true);
+                    } catch (Exception autoCommitEx) {
+                        log.warn("FAILED TO RESTORE AUTOCOMMIT: {}", sanitizeForLog(autoCommitEx.getMessage()));
+                    }
+                }
             }
 
             long elapsedSeconds = Duration.between(start, Instant.now()).toSeconds();
             long executionSpeed = elapsedSeconds == 0 ? executedCount : executedCount / Math.max(elapsedSeconds, 1);
 
-            // COMPLETED STATUS
-            Map<String, Object> finalMap = JOB_STATUS.get(jobId);
+            Map<String, Object> finalMap = JOB_STATUS.computeIfAbsent(jobId, k -> new ConcurrentHashMap<>());
             finalMap.put("status", "COMPLETED");
             finalMap.put("progress", 100);
             finalMap.put("processedCount", processedCount);
             finalMap.put("executedCount", executedCount);
-            finalMap.put("totalStatements", processedCount); // Exact final count
+            finalMap.put("totalStatements", processedCount);
             finalMap.put("executionSpeed", executionSpeed);
             finalMap.put("completedAt", System.currentTimeMillis());
             finalMap.put("elapsedSeconds", elapsedSeconds);
             finalMap.put("etaSeconds", 0);
             finalMap.put("message", "Execution successfully finished.");
 
-            JOB_STATUS.put(jobId, finalMap);
-
-            insertExecutionLog(jobId, userId, clientIp, hdfsFilename, "FILE", "SUCCESS", processedCount, processedCount, executedCount, insertCount, updateCount, deleteCount, otherCount, null, null, null, null, executionSpeed, elapsedSeconds, null);
+            insertExecutionLog(
+                    jobId, userId, clientIp, hdfsFilename, "FILE", "SUCCESS",
+                    processedCount, processedCount, executedCount,
+                    insertCount, updateCount, deleteCount, otherCount,
+                    null, null, null, null, executionSpeed, elapsedSeconds, null
+            );
 
         } catch (Exception e) {
             long elapsedSeconds = Duration.between(start, Instant.now()).toSeconds();
             long estimatedTotal = bytesRead == 0 ? processedCount : (totalBytes * processedCount) / Math.max(bytesRead, 1);
 
-            Map<String, Object> failMap = JOB_STATUS.get(jobId);
+            Map<String, Object> failMap = JOB_STATUS.computeIfAbsent(jobId, k -> new ConcurrentHashMap<>());
             failMap.put("status", "FAILED");
             failMap.put("message", e.getMessage());
             failMap.put("failedLine", failedLine);
             failMap.put("failedSql", failedSql != null ? failedSql : "Parsing Failure");
             failMap.put("totalStatements", Math.max(processedCount, estimatedTotal));
 
-            JOB_STATUS.put(jobId, failMap);
-
-            insertExecutionLog(jobId, userId, clientIp, hdfsFilename, "FILE", "FAILED", Math.max(processedCount, estimatedTotal), processedCount, executedCount, insertCount, updateCount, deleteCount, otherCount, failedLine, failedSql, e.getClass().getSimpleName(), e.getMessage(), 0, elapsedSeconds, null);
-            log.error("ASYNC SQL TRANSACTION FAILURE", e);
-
+            insertExecutionLog(
+                    jobId, userId, clientIp, hdfsFilename, "FILE", "FAILED",
+                    Math.max(processedCount, estimatedTotal), processedCount, executedCount,
+                    insertCount, updateCount, deleteCount, otherCount,
+                    failedLine, failedSql, e.getClass().getSimpleName(), e.getMessage(),
+                    0, elapsedSeconds, null
+            );
+            log.error("ASYNC SQL TRANSACTION FAILURE: {}", sanitizeForLog(e.getMessage()));
         } finally {
-            try {
-                if (sqlFile != null && sqlFile.exists()) sqlFile.delete();
-            } catch (Exception ex) {
-                log.error("FAILED TO PURGE TEMP FILE", ex);
+            if (sqlFile != null) {
+                try {
+                    Files.deleteIfExists(sqlFile.toPath());
+                } catch (Exception ex) {
+                    log.error("FAILED TO PURGE TEMP FILE: {}", sanitizeForLog(ex.getMessage()));
+                }
             }
         }
     }
 }
+
+
