@@ -176,8 +176,8 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 : sanitized;
     }
 
-    private static boolean isWordChar(char c) {
-        return Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
+    private static boolean isNotWordChar(char c) {
+        return !(Character.isLetterOrDigit(c) || c == '_' || c == '$' || c == '#');
     }
 
     /**
@@ -220,9 +220,9 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     && next == '\''
                     && i + 2 < len
                     && (i == 0
-                    || !isWordChar(sql.charAt(i - 1))
+                    || isNotWordChar(sql.charAt(i - 1))
                     || ((sql.charAt(i - 1) == 'n' || sql.charAt(i - 1) == 'N')
-                    && (i == 1 || !isWordChar(sql.charAt(i - 2)))));
+                    && (i == 1 || isNotWordChar(sql.charAt(i - 2)))));
             if (isAltQuote) {
                 char openDelim = sql.charAt(i + 2);
                 char closeDelim = switch (openDelim) {
@@ -306,9 +306,9 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     && next == '\''
                     && i + 2 < len
                     && (i == 0
-                    || !isWordChar(block.charAt(i - 1))
+                    || isNotWordChar(block.charAt(i - 1))
                     || ((block.charAt(i - 1) == 'n' || block.charAt(i - 1) == 'N')
-                    && (i == 1 || !isWordChar(block.charAt(i - 2)))));
+                    && (i == 1 || isNotWordChar(block.charAt(i - 2)))));
             if (isAltQuote) {
                 char openDelim = block.charAt(i + 2);
                 char closeDelim = switch (openDelim) {
@@ -467,8 +467,8 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                 long startRow = (long) page * size;
                 String paginatedSql = executableSelect + "\nOFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
 
-                List> columns = new ArrayList<>();
-                List> rawRows = new ArrayList<>();
+                List<Object> columns = new ArrayList<>();
+                List<AdminSupportExecutor.RowData> rawRows = new ArrayList<>();
 
                 jdbcTemplate.query(paginatedSql, (ResultSetExtractor<Void>) rs -> {
                     ResultSetMetaData metaData = rs.getMetaData();
@@ -481,7 +481,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     }
 
                     while (rs.next()) {
-                        Map<String, Object> row = new LinkedHashMap<>();
+                        AdminSupportExecutor.RowData row = new AdminSupportExecutor.RowData();
                         for (int i = 1; i <= columnCount; i++) {
                             row.put(metaData.getColumnLabel(i), getSafeValue(rs, i));
                         }
@@ -490,7 +490,7 @@ public class AdminSupportServiceImpl implements AdminSupportService {
                     return null;
                 }, startRow, size);
 
-                List> rows = adminSupportExecutor.cleanOracleRows(rawRows);
+                List<AdminSupportExecutor.RowData> rows = adminSupportExecutor.cleanOracleRows(rawRows);
 
                 response.put("error", false);
                 response.put("columns", columns);
@@ -998,10 +998,10 @@ public class AdminSupportServiceImpl implements AdminSupportService {
         String safeSql = sanitizeReadOnlySql(sql);
 
         try {
-            List> rows = jdbcTemplate.query(safeSql, (rs, rowNum) -> {
+            List<AdminSupportExecutor.RowData> rows = jdbcTemplate.query(safeSql, (rs, rowNum) -> {
                 ResultSetMetaData meta = rs.getMetaData();
                 int cols = meta.getColumnCount();
-                Map<String, Object> map = new LinkedHashMap<>();
+                AdminSupportExecutor.RowData map = new AdminSupportExecutor.RowData();
                 for (int i = 1; i <= cols; i++) {
                     map.put(meta.getColumnLabel(i), getSafeValue(rs, i));
                 }
