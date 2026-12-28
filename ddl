@@ -1,481 +1,859 @@
-SQL Injection (12 issues)
-Abstract
-Constructing a dynamic SQL statement with input from an untrusted source might allow an attacker to modify the
-statement's meaning or execute arbitrary SQL commands.
-Explanation
-SQL injection errors occur when: 1. Data enters a program from an untrusted source. 2. The data is used to
-dynamically construct a SQL query. Example 1: The following code dynamically constructs and executes a SQL
-query that searches for items matching a specified name. The query restricts the items displayed to those where the
-owner matches the user name of the currently-authenticated user.
-...
- String userName = ctx.getAuthenticatedUserName();
- String itemName = request.getParameter("itemName");
- String query = "SELECT * FROM items WHERE owner = '"
- + userName + "' AND itemname = '"
- + itemName + "'";
- ResultSet rs = stmt.execute(query);
-...
-The query intends to execute the following code:
- SELECT * FROM items
- WHERE owner = <userName>
- AND itemname = <itemName>;
-However, because the query is constructed dynamically by concatenating a constant base query string and a user input
-string, the query only behaves correctly if itemName does not contain a single-quote character. If an attacker with
-the user name wiley enters the string "name' OR 'a'='a" for itemName, then the query becomes the
-following:
- SELECT * FROM items
- WHERE owner = 'wiley'
- AND itemname = 'name' OR 'a'='a';
-The addition of the OR 'a'='a' condition causes the where clause to always evaluate to true, so the query becomes
-logically equivalent to the much simpler query:
- SELECT * FROM items;
-This simplification of the query allows the attacker to bypass the requirement that the query must only return items
-owned by the authenticated user. The query now returns all entries stored in the items table, regardless of their
-specified owner. Example 2: This example examines the effects of a different malicious value passed to the query
-constructed and executed in Example 1. If an attacker with the user name wiley enters the string "name';
-DELETE FROM items; --" for itemName, then the query becomes the following two queries:
- SELECT * FROM items
- WHERE owner = 'wiley'
- AND itemname = 'name';
- DELETE FROM items;
- --'
-Many database servers, including Microsoft(R) SQL Server 2000, allow multiple SQL statements separated by
-semicolons to be executed at once. While this attack string results in an error on Oracle and other database servers that
-do not allow the batch-execution of statements separated by semicolons, on databases that do allow batch execution,
-this type of attack allows the attacker to execute arbitrary commands against the database. Notice the trailing pair of
-hyphens (--), which specifies to most database servers that the remainder of the statement is to be treated as a
-comment and not executed [4]. In this case the comment character serves to remove the trailing single-quote left over
-from the modified query. On a database where comments are not allowed to be used in this way, the general attack
-could still be made effective using a trick similar to the one shown in Example 1. If an attacker enters the string "
-String query = "SELECT * FROM items WHERE itemname=? AND owner=?";
- PreparedStatement stmt = conn.prepareStatement(query);
- stmt.setString(1, itemName);
- stmt.setString(2, userName);
- ResultSet results = stmt.execute();
-...
-And here is an Android equivalent:
-...
- PasswordAuthentication pa = authenticator.getPasswordAuthentication();
- String userName = pa.getUserName();
- String itemName = this.getIntent().getExtras().getString("itemName");
- String query = "SELECT * FROM items WHERE itemname=? AND owner=?";
- SQLiteDatabase db = this.openOrCreateDatabase("DB", MODE_PRIVATE, null);
- Cursor c = db.rawQuery(query, new Object[]{itemName, userName});
-...
-More complicated scenarios, often found in report generation code, require that user input affect the structure of the
-SQL statement, for instance by adding a dynamic constraint in the WHERE clause. Do not use this requirement to
-justify concatenating user input to create a query string. Prevent SQL injection attacks where user input must affect
-command structure with a level of indirection: create a set of legitimate strings that correspond to different elements
-you might include in a SQL statement. When constructing a statement, use input from the user to select from this set
-of application-controlled values.
-Issue Summary
-Engine Breakdown
-SCA WebInspect SecurityScope Total
-SQL Injection 12 0 0 12
-Total 12 0 0 12
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 909 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 909 (SQL Injection) Critical
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:81
-URL: null
-78 @PostMapping("/export-data")
-79 public ResponseEntity<Resource> exportData(
-80 @RequestHeader("Authorization") String token,
-81 @Valid @RequestBody AdminSupportDTO dto,
-82 HttpServletRequest request) {
-83
-84 String userId = extractUserId(token);
-Sink Details
-Sink: java.sql.Connection.prepareStatement()
-Enclosing Method: createPreparedStatement()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:909
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-906
-907 jdbcTemplate.query(
-908 connection -> {
-909 PreparedStatement ps = connection.prepareStatement(safeSql);
-910 ps.setFetchSize(FETCH_SIZE);
-911 return ps;
-912 },
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 942 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:81
-URL: null
-78 @PostMapping("/export-data")
-79 public ResponseEntity<Resource> exportData(
-80 @RequestHeader("Authorization") String token,
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 942 (SQL Injection) Critical
-81 @Valid @RequestBody AdminSupportDTO dto,
-82 HttpServletRequest request) {
-83
-84 String userId = extractUserId(token);
-Sink Details
-Sink: java.sql.Connection.prepareStatement()
-Enclosing Method: createPreparedStatement()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:942
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-939
-940 jdbcTemplate.query(
-941 connection -> {
-942 PreparedStatement ps = connection.prepareStatement(safeSql);
-943 ps.setFetchSize(FETCH_SIZE);
-944 return ps;
-945 },
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 1031 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:81
-URL: null
-78 @PostMapping("/export-data")
-79 public ResponseEntity<Resource> exportData(
-80 @RequestHeader("Authorization") String token,
-81 @Valid @RequestBody AdminSupportDTO dto,
-82 HttpServletRequest request) {
-83
-84 String userId = extractUserId(token);
-Sink Details
-Sink: java.sql.Connection.prepareStatement()
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 1031 (SQL Injection) Critical
-Enclosing Method: createPreparedStatement()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:1031
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-1028
-1029 jdbcTemplate.query(
-1030 connection -> {
-1031 PreparedStatement ps = connection.prepareStatement(safeSql);
-1032 ps.setFetchSize(FETCH_SIZE);
-1033 return ps;
-1034 },
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 461 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: executeAdminSql(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
-inSql
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:49
-URL: null
-46 @PostMapping("/admin-execute")
-47 public ResponseEntity<?> executeAdminSql(
-48 @RequestHeader("Authorization") String token,
-49 @Valid @RequestBody AdminSupportDTO dto,
-50 HttpServletRequest request) {
-51
-52 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.queryForObject()
-Enclosing Method: executeAdminSql()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:461
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-458 log.info("Executing SINGLE SELECT statement. Pagination applied (Page: {}, Size: {})", page, size);
-459
-460 String countSql = "SELECT COUNT(*) FROM (\n" + executableSelect + "\n) CNT";
-461 Integer total = jdbcTemplate.queryForObject(countSql, Integer.class);
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 461 (SQL Injection) Critical
-462 if (total == null) {
-463 total = 0;
-464 }
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 525 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: executeAdminSql(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
-inSql
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:49
-URL: null
-46 @PostMapping("/admin-execute")
-47 public ResponseEntity<?> executeAdminSql(
-48 @RequestHeader("Authorization") String token,
-49 @Valid @RequestBody AdminSupportDTO dto,
-50 HttpServletRequest request) {
-51
-52 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.execute()
-Enclosing Method: executeAdminSql()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:525
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-522 log.info("Executing Statement {}/{} (length={})", (i + 1), cleanStatements.size(), sql.length());
-523
-524 try {
-525 jdbcTemplate.execute(sql);
-526 successCount++;
-527
-528 String upperSql = stripLiteralsAndComments(sql).trim().toUpperCase(Locale.ROOT);
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 1001 (SQL Injection) Critical
-Issue Details
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 1001 (SQL Injection) Critical
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:81
-URL: null
-78 @PostMapping("/export-data")
-79 public ResponseEntity<Resource> exportData(
-80 @RequestHeader("Authorization") String token,
-81 @Valid @RequestBody AdminSupportDTO dto,
-82 HttpServletRequest request) {
-83
-84 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.query()
-Enclosing Method: exportJson()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:1001
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-998 String safeSql = sanitizeReadOnlySql(sql);
-999
-1000 try {
-1001 List<AdminSupportExecutor.RowData> rows = jdbcTemplate.query(safeSql, (rs, rowNum) -> {
-1002 ResultSetMetaData meta = rs.getMetaData();
-1003 int cols = meta.getColumnCount();
-1004 AdminSupportExecutor.RowData map = new AdminSupportExecutor.RowData();
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 473 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: executeAdminSql(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.executeAdm
-inSql
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 473 (SQL Injection) Critical
-ler.java:49
-URL: null
-46 @PostMapping("/admin-execute")
-47 public ResponseEntity<?> executeAdminSql(
-48 @RequestHeader("Authorization") String token,
-49 @Valid @RequestBody AdminSupportDTO dto,
-50 HttpServletRequest request) {
-51
-52 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.query()
-Enclosing Method: executeAdminSql()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:473
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-470 List<Object> columns = new ArrayList<>();
-471 List<AdminSupportExecutor.RowData> rawRows = new ArrayList<>();
-472
-473 jdbcTemplate.query(paginatedSql, (ResultSetExtractor<Void>) rs -> {
-474 ResultSetMetaData metaData = rs.getMetaData();
-475 int columnCount = metaData.getColumnCount();
-476
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 830 (SQL Injection) Critical
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: exportData(1)
-From: com.fincore.transactions_service.controller.AdminSupportController.exportData
-File: src/main/java/com/fincore/transactions_service/controller/AdminSupportControl
-ler.java:81
-URL: null
-78 @PostMapping("/export-data")
-79 public ResponseEntity<Resource> exportData(
-80 @RequestHeader("Authorization") String token,
-81 @Valid @RequestBody AdminSupportDTO dto,
-82 HttpServletRequest request) {
-SQL Injection Critical
-URL: null
-src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java,
-line 830 (SQL Injection) Critical
-83
-84 String userId = extractUserId(token);
-Sink Details
-Sink: org.springframework.jdbc.core.JdbcTemplate.queryForObject()
-Enclosing Method: validateExportLimit()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportServiceImpl.java:830
-Taint Flags: VALIDATED_PORTABILITY_FLAW_FILE_SEPARATOR, WEB, XSS
-827 private long validateExportLimit(String sql) {
-828 String safeSql = sanitizeReadOnlySql(sql);
-829 String countSql = "SELECT COUNT(*) FROM (\n" + safeSql + "\n) CNT";
-830 Long count = jdbcTemplate.queryForObject(countSql, Long.class);
-831
-832 if (count == null) {
-833 count = 0L;
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-382 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.FileInputStream.FileInputStream()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:310
-307 try (Connection connection = dataSource.getConnection();
-308 Statement statement = connection.createStatement();
-309 BufferedReader reader = new BufferedReader(
-310 new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
-311
-312 connection.setAutoCommit(false);
-313 try {
-Sink Details
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-382 (SQL Injection) High
-Sink: java.sql.Statement.execute()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:382
-Taint Flags: FILE_SYSTEM, NO_NEW_LINE, START_CHECKED_STRING
-379 deleteCount, otherCount, lineNumber, "Flushed batch before DDL"
-380 );
-381 }
-382 statement.execute(sql);
-383 connection.commit();
-384 executedCount++;
-385 } else {
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-382 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.BufferedReader.readLine()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:322
-319 int lineNumber = 0;
-320 int batchCounter = 0;
-321
-322 while ((line = reader.readLine()) != null) {
-323 lineNumber++;
-324 bytesRead += line.length() + 1L;
-325
-Sink Details
-Sink: java.sql.Statement.execute()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:382
-Taint Flags: NO_NEW_LINE, START_CHECKED_STRING, STREAM
-379 deleteCount, otherCount, lineNumber, "Flushed batch before DDL"
-380 );
-381 }
-382 statement.execute(sql);
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-382 (SQL Injection) High
-383 connection.commit();
-384 executedCount++;
-385 } else {
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-386 (SQL Injection) High
-Issue Details
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.BufferedReader.readLine()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:322
-319 int lineNumber = 0;
-320 int batchCounter = 0;
-321
-322 while ((line = reader.readLine()) != null) {
-323 lineNumber++;
-324 bytesRead += line.length() + 1L;
-325
-Sink Details
-Sink: java.sql.Statement.addBatch()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:386
-Taint Flags: NO_NEW_LINE, START_CHECKED_STRING, STREAM
-383 connection.commit();
-384 executedCount++;
-385 } else {
-386 statement.addBatch(sql);
-387 batchCounter++;
-388
-389 if (batchCounter >= COMMIT_BATCH_SIZE) {
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-386 (SQL Injection) High
-Issue Details
-SQL Injection High
-Package: com.fincore.transactions_service.service
-src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java, line
-386 (SQL Injection) High
-Kingdom: Input Validation and Representation
-Scan Engine: SCA (Data Flow)
-Source Details
-Source: java.io.FileInputStream.FileInputStream()
-From: com.fincore.transactions_service.service.AdminSupportExecutor.executeScriptAs
-ync
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.j
-ava:310
-307 try (Connection connection = dataSource.getConnection();
-308 Statement statement = connection.createStatement();
-309 BufferedReader reader = new BufferedReader(
-310 new InputStreamReader(new FileInputStream(sqlFile), StandardCharsets.UTF_8))) {
-311
-312 connection.setAutoCommit(false);
-313 try {
-Sink Details
-Sink: java.sql.Statement.addBatch()
-Enclosing Method: executeScriptAsync()
-File: src/main/java/com/fincore/transactions_service/service/AdminSupportExecutor.java:386
-Taint Flags: FILE_SYSTEM, NO_NEW_LINE, START_CHECKED_STRING
-383 connection.commit();
-384 executedCount++;
-385 } else {
-386 statement.addBatch(sql);
-387 batchCounter++;
-388
-389 if (batchCounter >= COMMIT_BATCH_SIZE) {
+User is able to perform the Copy paste the Password into the password field	==>>  Obs_26090048_01
+When user enters the password less then tha minimum characters the signin button is getting disabled but no Tooltip message is displayed for the user. Example: Please enter minimum 6 character value	==>>  Obs_26090048_03
+When user enters the invalid password and click on view icon the password gets unmasked then remove the incorrect password and enter the valid password then the valid password is getting displayed to the user	==>>  Obs_26090048_04
+When user places the mouse over on username or password fields message is displayed as Please fill out this field, instead the message should be displayed as Enter Username when placed on Unsername and viceversa for password	==>>  Obs_26090048_05
+
+
+
+import React, { useEffect, useRef, useState, useCallback } from "react";
+import axios from "axios";
+import api from "../../config/axiosConfig";
+import { useDispatch, useSelector } from "react-redux";
+import { useNavigate } from "react-router-dom";
+import { Box, InputAdornment, IconButton } from "@mui/material";
+import PersonIcon from "@mui/icons-material/Person";
+import LockIcon from "@mui/icons-material/Lock";
+import Visibility from "@mui/icons-material/Visibility";
+import VisibilityOff from "@mui/icons-material/VisibilityOff";
+import JSEncrypt from "jsencrypt";
+import { jwtDecrypt } from "jose"; // <-- Added jose import for JWE
+import LogoImg from "../../assets/Logos/Fincore_transperent.svg";
+import LoginErrorDialog from "./components/LoginErrorDialog";
+import LoginWithOTP from "./components/LoginWithOTP";
+import fTitle from "../../assets/Logos/Fincore_title.png";
+import UpdatePassword from "./components/UpdatePassword";
+import {
+  Root,
+  ContainerInner,
+  Content,
+  LeftCol,
+  RightCol,
+  LogoWrap,
+  BrandSub,
+  BigHeading,
+  SubText,
+  FeatureList,
+  FeatureItem,
+  Bullet,
+  GlassCard,
+  FormTitle,
+  StyledTextField,
+  PrimaryButton,
+  SubHeadingText,
+} from "./components/LoginStyles";
+import { resolveConfig } from "../../config/EnvironmentConfig";
+import Copyright from "../../components/copyright/Copyright";
+import { loginSuccess } from "../../store/slices/authSlice";
+import { setMenus, setSelectedMenuItem } from "../../store/slices/menuSlice";
+import { setTabId } from "../../store/slices/tabSlice";
+
+export default function Login() {
+  const [content, setContent] = useState(null);
+  const { publicKey } = useSelector((state) => state.appConfig);
+
+  const dispatch = useDispatch();
+  const navigate = useNavigate();
+  const menus = useSelector((state) => state.menus.menus);
+
+  const [userId, setUserId] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [error, setError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+
+  const [page, setPage] = useState("HOME"); // HOME | UPDATE | OTP
+  const [showDialog, setShowDialog] = useState(false);
+  const [dialogConfig, setDialogConfig] = useState({
+    heading: "",
+    content: "",
+    type: "", // invalid | error | locked | restricted | rateLimit | denied | warning
+  });
+  const [loading, setLoading] = useState(false);
+  const [userIdDisabled, setUserIdDisabled] = useState(false);
+  const [otpData, setOtpData] = useState(null);
+
+  const userIdInputRef = useRef(null);
+  const passwordInputRef = useRef(null);
+
+  // Load static content JSON
+  useEffect(() => {
+    const loadContent = async () => {
+      try {
+        const res = await axios.get("/loginContent.json");
+        setContent(res.data);
+      } catch (err) {
+        console.error("Failed to load content JSON:", err);
+      }
+    };
+    loadContent();
+  }, []);
+
+  // Focus User ID initially
+  useEffect(() => {
+    let timer;
+    if (page === "HOME" && userIdInputRef.current && !loading) {
+      timer = setTimeout(() => {
+        userIdInputRef.current.focus();
+      }, 100);
+    }
+    return () => clearTimeout(timer);
+  }, [page, loading]);
+
+  // Post-authentication navigation handler
+  useEffect(() => {
+    if (menus?.length > 0 && menus[0]?.route) {
+      const targetRoute = menus[0].hasChildren
+        ? `/choose-option${menus[0].route}`
+        : menus[0].route;
+      navigate(targetRoute, { replace: true });
+    }
+  }, [menus, navigate]);
+
+  const handleDialogClose = useCallback(() => {
+    setShowDialog(false);
+    // setDialogConfig({ heading: null, content: null, type: null });
+  }, []);
+
+  const openLoginErrorDialog = useCallback((heading, content, type) => {
+    setShowDialog(true);
+    setDialogConfig({ heading, content, type });
+  }, []);
+
+  const validateId = (id) => {
+    if (!id) return false;
+    const regex = /^(?:\d{7}|v\d{7}|tcs\d{7}|tcsv\d{7})$/;
+    return regex.test(id.trim().toLowerCase());
+  };
+
+  const handleUserIdChange = (raw) => {
+    if (userIdDisabled) return;
+    const val = (raw || "").replace(/\s+/g, "");
+    const m = val.match(/^([A-Za-z]*)(.*)$/);
+    let prefixCandidate = (m?.[1] || "").toLowerCase();
+    const rest = m?.[2] || "";
+
+    const allowedPrefixList = ["", "t", "tc", "tcs", "tcsv", "v"];
+    if (!allowedPrefixList.some((p) => prefixCandidate.startsWith(p))) {
+      prefixCandidate = "";
+    }
+
+    let digitsPart = rest.replace(/\D/g, "");
+    if (digitsPart.length > 7) digitsPart = digitsPart.slice(0, 7);
+
+    const newVal = prefixCandidate + digitsPart;
+    if (digitsPart.length <= 7) {
+      setUserId(newVal);
+    }
+    if (error) setError("");
+  };
+
+  const handleUserIdPaste = (e) => {
+    e.preventDefault();
+    const paste = (e.clipboardData || window.clipboardData).getData("text");
+    handleUserIdChange(paste);
+  };
+
+  // Unified Login & Validation Execution
+  const handleLogin = async (e) => {
+    if (e) e.preventDefault();
+    if (loading) return; // Prevent double-clicks
+
+    setError("");
+    setPasswordError("");
+
+    if (!validateId(userId)) {
+      setError("Invalid User ID");
+      userIdInputRef.current?.focus();
+      return;
+    }
+
+    if (!password || password.trim().length < 8) {
+      setPasswordError("Password must be at least 8 characters.");
+      passwordInputRef.current?.focus();
+      return;
+    }
+
+    if (!publicKey) {
+      openLoginErrorDialog(
+        "Initialization Error",
+        "Encryption key failed to fetch. Please refresh the page and try again.",
+        "warning",
+      );
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const payloadUserId = userId.trim();
+
+      // Encrypt the password using the fetched key
+      const encryptor = new JSEncrypt();
+      encryptor.setPublicKey(publicKey);
+      const encryptedPassword = encryptor.encrypt(password);
+
+      if (!encryptedPassword) throw new Error("Encryption failed.");
+
+      const res = await api.post(`${resolveConfig("/LS")}/auth/login`, {
+        userId: payloadUserId,
+        password: encryptedPassword,
+      });
+
+      const result = res?.data?.data || {};
+
+      // Support fetching AES key mapped from Axios headers (Axios lowercases header keys)
+      if (!result.payloadEncryptionKey) {
+        result.payloadEncryptionKey = res.headers["x-payload-key"];
+      }
+
+      if (res.status === 202 && res?.data?.success) {
+        setOtpData(result);
+        setPage("OTP");
+      } else if (res.status === 200 && res?.data?.success) {
+        await handleDirectSessionEstablish(result); // <-- Added await for JWE decryption
+      } else {
+        openLoginErrorDialog(
+          "Login Failed",
+          result.message ||
+            res?.data?.message ||
+            "Something went wrong, please try again.",
+          "error",
+        );
+      }
+    } catch (err) {
+      console.error("Login error:", err);
+
+      // Handle Network / CORS Errors
+      if (!err.response) {
+        openLoginErrorDialog(
+          "Network Error",
+          "Unable to reach the server. Please check your internet connection.",
+          "error",
+        );
+        return;
+      }
+
+      // Handle specific HTTP Status codes
+      const status = err.response.status;
+      const errResult = err.response.data?.data || {};
+
+      const message =
+        err.response.data?.message || "Something went wrong, please try again.";
+
+      if (status === 400) {
+        openLoginErrorDialog("Too Many OTP Requests", message, "rateLimit");
+        return;
+      }
+
+      if (status === 401) {
+        openLoginErrorDialog("Invalid Credentials", message, "invalid");
+        return;
+      }
+
+      if (status === 428) {
+        setPage("UPDATE");
+        setUserIdDisabled(true);
+        return;
+      }
+
+      // Handle API-specific business logic errors
+      if (errResult?.userStatus === "RESTRICTED") {
+        openLoginErrorDialog(
+          "Access Restricted",
+          "This system is restricted to use FinCore. Please contact the administrator.",
+          "restricted",
+        );
+        return;
+      }
+
+      if (errResult?.passwordLoginStatus === "INACTIVE") {
+        openLoginErrorDialog(
+          "Account Locked",
+          "This account is locked and cannot sign in to FinCore. Please contact the administrator.",
+          "locked",
+        );
+        return;
+      }
+
+      // Default fallback error
+      const handledStatuses = [400, 401, 428];
+
+      if (
+        !handledStatuses.includes(status) &&
+        errResult?.userStatus !== "RESTRICTED" &&
+        errResult?.passwordLoginStatus !== "INACTIVE"
+      ) {
+        openLoginErrorDialog("Login Failed", message, "error");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" && !loading) {
+      e.preventDefault();
+      handleLogin();
+    }
+  };
+
+  const handlePasswordUpdateSuccess = () => {
+    setPage("HOME");
+    setUserIdDisabled(false);
+    setPassword("");
+  };
+
+  const enableEditingBackToHome = () => {
+    setPage("HOME");
+    setUserIdDisabled(false);
+    setError("");
+    setPasswordError("");
+    setPassword("");
+    setOtpData(null);
+  };
+
+  // Shared token payload & redux session hydration (Updated for JWE parsing)
+  const handleDirectSessionEstablish = async (result) => {
+    if (!result?.roleData?.root_menus?.length) {
+      openLoginErrorDialog(
+        "Access Denied",
+        "You don't have enough permissions to access this application.",
+        "denied",
+      );
+      return;
+    }
+
+    const encryptedToken = result.accessToken;
+    const base64AesKey = result.payloadEncryptionKey;
+
+    if (!base64AesKey) {
+      console.error("Missing Decryption Key in Headers!");
+      openLoginErrorDialog("Login Error", "Missing Decryption Key.", "error");
+      return;
+    }
+
+    let user;
+    try {
+      // Convert the Base64 AES Key into a Cryptographic Buffer
+      const secretKey = Uint8Array.from(atob(base64AesKey), (c) =>
+        c.charCodeAt(0),
+      );
+
+      // Decrypt the token in the browser's memory using jose
+      const { payload } = await jwtDecrypt(encryptedToken, secretKey);
+      user = payload;
+    } catch (error) {
+      console.error("Failed to decrypt the JWE token!", error);
+      openLoginErrorDialog(
+        "Login Error",
+        "Failed to securely read user profile.",
+        "error",
+      );
+      return;
+    }
+
+    const tabId = crypto.randomUUID();
+
+    dispatch(
+      loginSuccess({
+        token: encryptedToken, // Storing raw encrypted token
+        user,
+        payloadEncryptionKey: base64AesKey,
+      }),
+    );
+
+    dispatch(setTabId(tabId));
+    dispatch(setMenus(result.roleData.root_menus));
+    dispatch(setSelectedMenuItem(result.roleData.root_menus[0]));
+
+    const bc = new BroadcastChannel("auth");
+    setTimeout(() => {
+      bc.postMessage({ type: "USER_LOGGED_IN", tabId, userId: user.userId });
+      bc.close(); // Memory cleanup
+    }, 1000);
+  };
+
+  if (!content) return null;
+
+  return (
+    <Root sx={{ justifyContent: "space-between", padding: 0 }}>
+      {/* ... Existing Layout Containers ... */}
+      <Box
+        sx={{
+          flexGrow: 1,
+          display: "flex",
+          alignItems: "center",
+          width: "100%",
+          py: { xs: 4, md: 6 },
+          px: { xs: 2.5, sm: 4, md: 6 },
+        }}
+      >
+        <ContainerInner>
+          <Content
+            sx={{
+              display: "flex",
+              flexDirection: { xs: "column", md: "row" },
+              gap: { xs: 5, md: 4 },
+            }}
+          >
+            <LeftCol>
+              <LogoWrap>
+                <Box
+                  component="img"
+                  src={LogoImg}
+                  alt="Logo Icon"
+                  sx={{ width: { xs: 100, sm: 130, md: 150 }, height: "auto" }}
+                />
+                <Box sx={{ textAlign: { xs: "center", md: "left" } }}>
+                  <Box
+                    component="img"
+                    src={fTitle}
+                    alt="FinCore"
+                    sx={{
+                      height: { xs: 28, md: 35 },
+                      width: "auto",
+                      mx: { xs: "auto", md: 0 },
+                      mt: { xs: 2, md: 5 },
+                      mb: 1,
+                    }}
+                  />
+                  <BrandSub>{content?.brand?.subtitle}</BrandSub>
+                </Box>
+              </LogoWrap>
+
+              <Box
+                sx={{
+                  display: { xs: "none", md: "block" },
+                  mt: 2,
+                  mb: 1,
+                  textAlign: { xs: "center", md: "left" },
+                }}
+              >
+                <BigHeading>
+                  {(content?.hero?.welcomeTitle || "").split(" - ")[0]}
+                </BigHeading>
+                {content?.hero?.welcomeTitle?.includes(" - ") && (
+                  <SubHeadingText>
+                    {content?.hero?.welcomeTitle.split(" - ")[1]}
+                  </SubHeadingText>
+                )}
+              </Box>
+
+              <SubText
+                sx={{
+                  display: { xs: "none", md: "block" },
+                  textAlign: { xs: "center", md: "left" },
+                }}
+              >
+                {content?.hero?.subText}
+              </SubText>
+
+              <Box sx={{ display: { xs: "none", md: "block" }, mt: 3 }}>
+                <BigHeading>{content?.legal?.title}</BigHeading>
+                <FeatureList sx={{ mt: 2 }}>
+                  {content?.legal?.items.map((item, idx) => (
+                    <FeatureItem key={idx}>
+                      <Bullet /> {item}
+                    </FeatureItem>
+                  ))}
+                </FeatureList>
+              </Box>
+            </LeftCol>
+
+            <RightCol
+              sx={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                width: "100%",
+              }}
+            >
+              <GlassCard elevation={3} sx={{ width: "100%" }}>
+                <FormTitle align="center">
+                  {page === "OTP"
+                    ? "Two-Factor Verification"
+                    : content?.form?.signIn}
+                </FormTitle>
+
+                {page === "HOME" && (
+                  <form onSubmit={handleLogin}>
+                    <StyledTextField
+                      fullWidth
+                      required
+                      inputRef={userIdInputRef}
+                      label="User ID"
+                      placeholder={content?.form?.userIdPlaceholder}
+                      margin="dense"
+                      value={userId}
+                      onChange={(e) => handleUserIdChange(e.target.value)}
+                      onPaste={handleUserIdPaste}
+                      onKeyDown={handleKeyDown}
+                      error={Boolean(error)}
+                      helperText={error || " "}
+                      disabled={userIdDisabled || loading}
+                      autoComplete="username"
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <PersonIcon />
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+
+                    <StyledTextField
+                      fullWidth
+                      required
+                      inputRef={passwordInputRef}
+                      label="Password"
+                      placeholder="Enter your Password"
+                      type={showPassword ? "text" : "password"}
+                      margin="dense"
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (passwordError) setPasswordError("");
+                      }}
+                      onKeyDown={handleKeyDown}
+                      error={Boolean(passwordError)}
+                      helperText={passwordError || " "}
+                      disabled={loading}
+                      autoComplete="current-password"
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <LockIcon />
+                          </InputAdornment>
+                        ),
+                        endAdornment: password.trim() && (
+                          <InputAdornment position="end">
+                            <IconButton
+                              onClick={() => setShowPassword(!showPassword)}
+                              edge="end"
+                              disabled={loading}
+                              type="button"
+                              aria-label={
+                                showPassword ? "Hide password" : "Show password"
+                              }
+                            >
+                              {showPassword ? (
+                                <Visibility />
+                              ) : (
+                                <VisibilityOff />
+                              )}
+                            </IconButton>
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+
+                    <PrimaryButton
+                      type="submit"
+                      variant="contained"
+                      disabled={
+                        loading || !userId || password.trim().length < 8
+                      }
+                    >
+                      {loading
+                        ? content?.form?.checking || "Verifying..."
+                        : content?.form?.signInButton}
+                    </PrimaryButton>
+                  </form>
+                )}
+
+                {page === "OTP" && (
+                  <LoginWithOTP
+                    userId={userId}
+                    otpData={otpData}
+                    openLoginErrorDialog={openLoginErrorDialog}
+                    onBackToHome={enableEditingBackToHome}
+                    onSessionEstablished={handleDirectSessionEstablish}
+                  />
+                )}
+
+                {page === "UPDATE" && (
+                  <UpdatePassword
+                    userId={userId}
+                    publicKey={publicKey}
+                    openLoginErrorDialog={openLoginErrorDialog}
+                    onUpdateSuccess={handlePasswordUpdateSuccess}
+                  />
+                )}
+              </GlassCard>
+
+              {/* Mobile Legal Box */}
+              <Box
+                sx={{
+                  display: { xs: "block", md: "none" },
+                  mt: 5,
+                  width: "100%",
+                }}
+              >
+                <BigHeading
+                  sx={{
+                    fontSize: { xs: "1.2rem", md: "1.5rem" },
+                    textAlign: "center",
+                    mb: 2,
+                  }}
+                >
+                  {content?.legal?.title}
+                </BigHeading>
+                <FeatureList>
+                  {content?.legal?.items.map((item, idx) => (
+                    <FeatureItem
+                      key={idx}
+                      sx={{ fontSize: { xs: "0.875rem", sm: "1rem" } }}
+                    >
+                      <Bullet /> <span style={{ flex: 1 }}>{item}</span>
+                    </FeatureItem>
+                  ))}
+                </FeatureList>
+              </Box>
+            </RightCol>
+          </Content>
+        </ContainerInner>
+      </Box>
+
+      <Box sx={{ width: "100%", zIndex: 2 }}>
+        <Copyright />
+      </Box>
+
+      {/* Passed type dynamically here */}
+      <LoginErrorDialog
+        showErrorDialog={showDialog}
+        title={dialogConfig.heading}
+        content={dialogConfig.content}
+        type={dialogConfig.type}
+        onDialogClose={handleDialogClose}
+      />
+    </Root>
+  );
+}
+
+
+import React, { useState, useEffect } from "react";
+import LockIcon from "@mui/icons-material/Lock";
+import VisibilityOff from "@mui/icons-material/VisibilityOff";
+import Visibility from "@mui/icons-material/Visibility";
+import { Box, Typography, IconButton, InputAdornment } from "@mui/material";
+import CheckCircleIcon from "@mui/icons-material/CheckCircle";
+import CancelIcon from "@mui/icons-material/Cancel";
+import RadioButtonCheckedIcon from "@mui/icons-material/RadioButtonChecked";
+import axios from "axios";
+import {
+  StyledTextField,
+  PrimaryButton,
+  FormTitle,
+  RequirementRow,
+  RequirementText,
+} from "./LoginStyles";
+import { resolveConfig } from "../../../config/EnvironmentConfig";
+import JSEncrypt from "jsencrypt";
+
+const UpdatePassword = ({
+  userId,
+  publicKey,
+  openLoginErrorDialog,
+  onUpdateSuccess,
+}) => {
+  const [showPassword, setShowPassword] = useState(false);
+  const [password, setPassword] = useState("");
+  const [content, setContent] = useState(null);
+  const [changingInput, setChangingInput] = useState(false);
+  const [requirementsMet, setRequirementsMet] = useState({
+    length: false,
+    uppercase: false,
+    lowercase: false,
+    number: false,
+    specialChar: false,
+    // notPrevious: false,
+  });
+
+  useEffect(() => {
+    const loadContent = async () => {
+      try {
+        const res = await axios.get("/loginContent.json");
+        setContent(res.data);
+      } catch (err) {
+        console.error("Failed to load content JSON:", err);
+      }
+    };
+    loadContent();
+  }, []);
+  const validatePassword = (password) => {
+    if (password !== "") {
+      const length = password.length >= 8 && password.length <= 16;
+      const uppercase = /[A-Z]/.test(password);
+      const lowercase = /[a-z]/.test(password);
+      const number = /[0-9]/.test(password);
+      const specialChar = /[^A-Za-z0-9]/.test(password);
+      // const notPrevious = !prev.includes(hashedPass);
+      setRequirementsMet({
+        length,
+        uppercase,
+        lowercase,
+        number,
+        specialChar,
+        //notPrevious,
+      });
+    }
+  };
+  const RequirementItem = ({ valid, typing, children }) => (
+    <Box>
+      <RequirementRow>
+        <IconButton size="small" disableRipple>
+          {typing ? (
+            valid ? (
+              <CheckCircleIcon color={"success"} />
+            ) : (
+              <CancelIcon color={"error"} />
+            )
+          ) : (
+            <RadioButtonCheckedIcon color="linear-gradient(to right,#0f172a,#1e3a8a,#1e293b)" />
+          )}
+        </IconButton>
+        <RequirementText>
+          <Typography>{children}</Typography>
+        </RequirementText>
+      </RequirementRow>
+    </Box>
+  );
+  const passwordValid = Object.values(requirementsMet).every(Boolean);
+  const handlePassword = (e) => {
+    let password = e.target.value;
+    setPassword(e.target.value);
+    if (password !== "") {
+      setChangingInput(true);
+      validatePassword(password);
+    } else {
+      setChangingInput(false);
+    }
+  };
+  const updatePassword = async () => {
+    // 1. Fetching the Public Key from the backend
+    if (!publicKey) {
+      throw new Error("Could not retrieve encryption key.");
+    }
+
+    // 2. Encrypting the password
+    const encryptor = new JSEncrypt();
+    encryptor.setPublicKey(publicKey);
+    const encryptedPassword = encryptor.encrypt(password);
+
+    if (!encryptedPassword) {
+      throw new Error("Encryption failed.");
+    }
+
+    const payload = {
+      userId,
+      password: encryptedPassword,
+    };
+    try {
+      const response = await axios.post(
+        `${resolveConfig("/LS") ?? ""}/auth/update-password`,
+        payload,
+      );
+
+      if (response?.data?.data) {
+        if (response.data?.data?.updateFlag === true) {
+          openLoginErrorDialog(
+            "Updated Successfully",
+            "Your password has been updated.Please try logging in now.",
+          );
+          setTimeout(() => {
+            onUpdateSuccess();
+          }, 1500);
+        }
+      } else {
+        console.error("Failed to update password");
+        openLoginErrorDialog(
+          "Update Failed",
+          "Failed to update your password. Please try again later",
+        );
+      }
+    } catch (e) {
+      openLoginErrorDialog(
+        "Update Failed",
+        "Failed to update your password. Please try again later",
+      );
+    }
+  };
+  const toggleShowPassword = () => setShowPassword((s) => !s);
+
+  return (
+    <>
+      <FormTitle>{content?.form?.updatePassword?.title}</FormTitle>
+      <StyledTextField
+        fullWidth
+        label="User ID"
+        placeholder={content?.form?.userIdPlaceholder}
+        margin="dense"
+        value={userId}
+        disabled={true}
+        autoComplete="username"
+        InputProps={{
+          startAdornment: (
+            <InputAdornment position="start">
+              <PersonIcon />
+            </InputAdornment>
+          ),
+        }}
+      />
+
+      <StyledTextField
+        fullWidth
+        label={content?.form?.updatePassword?.newPasswordLable}
+        type={showPassword ? "text" : "password"}
+        placeholder={content?.form?.updatePassword?.newPasswordPlaceholder}
+        value={password}
+        onChange={handlePassword}
+        variant="outlined"
+        margin="normal"
+        InputProps={{
+          startAdornment: (
+            <InputAdornment position="start">
+              <LockIcon />
+            </InputAdornment>
+          ),
+          endAdornment: (
+            <InputAdornment position="end">
+              <IconButton
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                onClick={toggleShowPassword}
+                edge="end"
+              >
+                {showPassword ? <Visibility /> : <VisibilityOff />}
+              </IconButton>
+            </InputAdornment>
+          ),
+        }}
+      />
+      <PrimaryButton
+        fullWidth
+        variant="contained"
+        onClick={() => {
+          updatePassword();
+        }}
+        disabled={!passwordValid}
+      >
+        {content?.form?.updatePassword?.updateButton}
+      </PrimaryButton>
+
+      <Box>
+        <Box mt={2}>
+          {(content?.form?.updatePassword?.requirements || []).map((r) => (
+            <RequirementItem
+              key={r?.key}
+              valid={requirementsMet[r?.key]}
+              typing={changingInput}
+            >
+              {r.text}
+            </RequirementItem>
+          ))}
+        </Box>
+      </Box>
+    </>
+  );
+};
+
+export default UpdatePassword;
