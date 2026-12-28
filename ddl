@@ -1,27 +1,30 @@
-User is able to perform the Copy paste the Password into the password field	==>>  Obs_26090048_01
-When user enters the password less then tha minimum characters the signin button is getting disabled but no Tooltip message is displayed for the user. Example: Please enter minimum 6 character value	==>>  Obs_26090048_03
-When user enters the invalid password and click on view icon the password gets unmasked then remove the incorrect password and enter the valid password then the valid password is getting displayed to the user	==>>  Obs_26090048_04
-When user places the mouse over on username or password fields message is displayed as Please fill out this field, instead the message should be displayed as Enter Username when placed on Unsername and viceversa for password	==>>  Obs_26090048_05
-
-
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
 import api from "../../config/axiosConfig";
 import { useDispatch, useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
-import { Box, InputAdornment, IconButton } from "@mui/material";
+import {
+  Box,
+  InputAdornment,
+  IconButton,
+  Tooltip,
+} from "@mui/material";
+
 import PersonIcon from "@mui/icons-material/Person";
 import LockIcon from "@mui/icons-material/Lock";
 import Visibility from "@mui/icons-material/Visibility";
 import VisibilityOff from "@mui/icons-material/VisibilityOff";
+
 import JSEncrypt from "jsencrypt";
-import { jwtDecrypt } from "jose"; // <-- Added jose import for JWE
+import { jwtDecrypt } from "jose";
+
 import LogoImg from "../../assets/Logos/Fincore_transperent.svg";
 import LoginErrorDialog from "./components/LoginErrorDialog";
 import LoginWithOTP from "./components/LoginWithOTP";
 import fTitle from "../../assets/Logos/Fincore_title.png";
 import UpdatePassword from "./components/UpdatePassword";
+
 import {
   Root,
   ContainerInner,
@@ -41,18 +44,27 @@ import {
   PrimaryButton,
   SubHeadingText,
 } from "./components/LoginStyles";
+
 import { resolveConfig } from "../../config/EnvironmentConfig";
 import Copyright from "../../components/copyright/Copyright";
+
 import { loginSuccess } from "../../store/slices/authSlice";
-import { setMenus, setSelectedMenuItem } from "../../store/slices/menuSlice";
+import {
+  setMenus,
+  setSelectedMenuItem,
+} from "../../store/slices/menuSlice";
 import { setTabId } from "../../store/slices/tabSlice";
+
+const MIN_PASSWORD_LENGTH = 8;
 
 export default function Login() {
   const [content, setContent] = useState(null);
+
   const { publicKey } = useSelector((state) => state.appConfig);
 
   const dispatch = useDispatch();
   const navigate = useNavigate();
+
   const menus = useSelector((state) => state.menus.menus);
 
   const [userId, setUserId] = useState("");
@@ -62,13 +74,16 @@ export default function Login() {
   const [error, setError] = useState("");
   const [passwordError, setPasswordError] = useState("");
 
-  const [page, setPage] = useState("HOME"); // HOME | UPDATE | OTP
+  const [page, setPage] = useState("HOME");
+
   const [showDialog, setShowDialog] = useState(false);
+
   const [dialogConfig, setDialogConfig] = useState({
     heading: "",
     content: "",
-    type: "", // invalid | error | locked | restricted | rateLimit | denied | warning
+    type: "",
   });
+
   const [loading, setLoading] = useState(false);
   const [userIdDisabled, setUserIdDisabled] = useState(false);
   const [otpData, setOtpData] = useState(null);
@@ -76,7 +91,10 @@ export default function Login() {
   const userIdInputRef = useRef(null);
   const passwordInputRef = useRef(null);
 
-  // Load static content JSON
+  // --------------------------------------------------
+  // Load Login Content
+  // --------------------------------------------------
+
   useEffect(() => {
     const loadContent = async () => {
       try {
@@ -86,132 +104,247 @@ export default function Login() {
         console.error("Failed to load content JSON:", err);
       }
     };
+
     loadContent();
   }, []);
 
-  // Focus User ID initially
+  // --------------------------------------------------
+  // Focus User ID Initially
+  // --------------------------------------------------
+
   useEffect(() => {
     let timer;
+
     if (page === "HOME" && userIdInputRef.current && !loading) {
       timer = setTimeout(() => {
-        userIdInputRef.current.focus();
+        userIdInputRef.current?.focus();
       }, 100);
     }
+
     return () => clearTimeout(timer);
   }, [page, loading]);
 
-  // Post-authentication navigation handler
+  // --------------------------------------------------
+  // Post Authentication Navigation
+  // --------------------------------------------------
+
   useEffect(() => {
     if (menus?.length > 0 && menus[0]?.route) {
       const targetRoute = menus[0].hasChildren
         ? `/choose-option${menus[0].route}`
         : menus[0].route;
+
       navigate(targetRoute, { replace: true });
     }
   }, [menus, navigate]);
 
+  // --------------------------------------------------
+  // Dialog Handling
+  // --------------------------------------------------
+
   const handleDialogClose = useCallback(() => {
     setShowDialog(false);
-    // setDialogConfig({ heading: null, content: null, type: null });
   }, []);
 
-  const openLoginErrorDialog = useCallback((heading, content, type) => {
-    setShowDialog(true);
-    setDialogConfig({ heading, content, type });
-  }, []);
+  const openLoginErrorDialog = useCallback(
+    (heading, content, type) => {
+      setShowDialog(true);
+      setDialogConfig({ heading, content, type });
+    },
+    [],
+  );
+
+  // --------------------------------------------------
+  // User ID Validation
+  // --------------------------------------------------
 
   const validateId = (id) => {
     if (!id) return false;
+
     const regex = /^(?:\d{7}|v\d{7}|tcs\d{7}|tcsv\d{7})$/;
+
     return regex.test(id.trim().toLowerCase());
   };
 
   const handleUserIdChange = (raw) => {
     if (userIdDisabled) return;
+
     const val = (raw || "").replace(/\s+/g, "");
+
     const m = val.match(/^([A-Za-z]*)(.*)$/);
+
     let prefixCandidate = (m?.[1] || "").toLowerCase();
     const rest = m?.[2] || "";
 
     const allowedPrefixList = ["", "t", "tc", "tcs", "tcsv", "v"];
-    if (!allowedPrefixList.some((p) => prefixCandidate.startsWith(p))) {
+
+    if (
+      !allowedPrefixList.some((p) =>
+        prefixCandidate.startsWith(p),
+      )
+    ) {
       prefixCandidate = "";
     }
 
     let digitsPart = rest.replace(/\D/g, "");
-    if (digitsPart.length > 7) digitsPart = digitsPart.slice(0, 7);
+
+    if (digitsPart.length > 7) {
+      digitsPart = digitsPart.slice(0, 7);
+    }
 
     const newVal = prefixCandidate + digitsPart;
+
     if (digitsPart.length <= 7) {
       setUserId(newVal);
     }
-    if (error) setError("");
+
+    if (error) {
+      setError("");
+    }
   };
+
+  // --------------------------------------------------
+  // Prevent User ID Paste (Existing Behaviour)
+  // --------------------------------------------------
 
   const handleUserIdPaste = (e) => {
     e.preventDefault();
-    const paste = (e.clipboardData || window.clipboardData).getData("text");
+
+    const paste = (
+      e.clipboardData || window.clipboardData
+    ).getData("text");
+
     handleUserIdChange(paste);
   };
 
-  // Unified Login & Validation Execution
+  // --------------------------------------------------
+  // Password Clipboard Restrictions
+  // --------------------------------------------------
+
+  const preventPasswordClipboard = (e) => {
+    e.preventDefault();
+  };
+
+  // --------------------------------------------------
+  // Password Change
+  // --------------------------------------------------
+
+  const handlePasswordChange = (e) => {
+    const value = e.target.value;
+
+    setPassword(value);
+
+    // Always mask password after editing.
+    setShowPassword(false);
+
+    if (passwordError) {
+      setPasswordError("");
+    }
+  };
+
+  // --------------------------------------------------
+  // Password Tooltip
+  // --------------------------------------------------
+
+  const getPasswordTooltip = () => {
+    if (!password) {
+      return "Enter Password";
+    }
+
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return `Please enter minimum ${MIN_PASSWORD_LENGTH} characters`;
+    }
+
+    return "";
+  };
+
+  // --------------------------------------------------
+  // Unified Login & Validation
+  // --------------------------------------------------
+
   const handleLogin = async (e) => {
-    if (e) e.preventDefault();
-    if (loading) return; // Prevent double-clicks
+    if (e) {
+      e.preventDefault();
+    }
+
+    if (loading) return;
 
     setError("");
     setPasswordError("");
 
+    // Validate User ID
     if (!validateId(userId)) {
       setError("Invalid User ID");
       userIdInputRef.current?.focus();
       return;
     }
 
-    if (!password || password.trim().length < 8) {
-      setPasswordError("Password must be at least 8 characters.");
+    // Validate Password
+    if (!password || password.length < MIN_PASSWORD_LENGTH) {
+      setPasswordError(
+        `Please enter minimum ${MIN_PASSWORD_LENGTH} characters.`,
+      );
+
       passwordInputRef.current?.focus();
       return;
     }
 
+    // Validate Public Key
     if (!publicKey) {
       openLoginErrorDialog(
         "Initialization Error",
         "Encryption key failed to fetch. Please refresh the page and try again.",
         "warning",
       );
+
       return;
     }
 
     try {
       setLoading(true);
+
       const payloadUserId = userId.trim();
 
-      // Encrypt the password using the fetched key
+      // Encrypt password
       const encryptor = new JSEncrypt();
+
       encryptor.setPublicKey(publicKey);
+
       const encryptedPassword = encryptor.encrypt(password);
 
-      if (!encryptedPassword) throw new Error("Encryption failed.");
+      if (!encryptedPassword) {
+        throw new Error("Encryption failed.");
+      }
 
-      const res = await api.post(`${resolveConfig("/LS")}/auth/login`, {
-        userId: payloadUserId,
-        password: encryptedPassword,
-      });
+      const res = await api.post(
+        `${resolveConfig("/LS")}/auth/login`,
+        {
+          userId: payloadUserId,
+          password: encryptedPassword,
+        },
+      );
 
       const result = res?.data?.data || {};
 
-      // Support fetching AES key mapped from Axios headers (Axios lowercases header keys)
+      // Retrieve AES key from Axios headers
       if (!result.payloadEncryptionKey) {
-        result.payloadEncryptionKey = res.headers["x-payload-key"];
+        result.payloadEncryptionKey =
+          res.headers["x-payload-key"];
       }
 
+      // OTP Required
       if (res.status === 202 && res?.data?.success) {
         setOtpData(result);
         setPage("OTP");
-      } else if (res.status === 200 && res?.data?.success) {
-        await handleDirectSessionEstablish(result); // <-- Added await for JWE decryption
-      } else {
+      }
+
+      // Direct Session
+      else if (res.status === 200 && res?.data?.success) {
+        await handleDirectSessionEstablish(result);
+      }
+
+      // Other Responses
+      else {
         openLoginErrorDialog(
           "Login Failed",
           result.message ||
@@ -223,59 +356,77 @@ export default function Login() {
     } catch (err) {
       console.error("Login error:", err);
 
-      // Handle Network / CORS Errors
+      // Network / CORS Errors
       if (!err.response) {
         openLoginErrorDialog(
           "Network Error",
           "Unable to reach the server. Please check your internet connection.",
           "error",
         );
+
         return;
       }
 
-      // Handle specific HTTP Status codes
       const status = err.response.status;
+
       const errResult = err.response.data?.data || {};
 
       const message =
-        err.response.data?.message || "Something went wrong, please try again.";
+        err.response.data?.message ||
+        "Something went wrong, please try again.";
 
+      // Too Many OTP Requests
       if (status === 400) {
-        openLoginErrorDialog("Too Many OTP Requests", message, "rateLimit");
+        openLoginErrorDialog(
+          "Too Many OTP Requests",
+          message,
+          "rateLimit",
+        );
+
         return;
       }
 
+      // Invalid Credentials
       if (status === 401) {
-        openLoginErrorDialog("Invalid Credentials", message, "invalid");
+        openLoginErrorDialog(
+          "Invalid Credentials",
+          message,
+          "invalid",
+        );
+
         return;
       }
 
+      // Password Update Required
       if (status === 428) {
         setPage("UPDATE");
         setUserIdDisabled(true);
         return;
       }
 
-      // Handle API-specific business logic errors
+      // Restricted User
       if (errResult?.userStatus === "RESTRICTED") {
         openLoginErrorDialog(
           "Access Restricted",
           "This system is restricted to use FinCore. Please contact the administrator.",
           "restricted",
         );
+
         return;
       }
 
+      // Inactive Account
       if (errResult?.passwordLoginStatus === "INACTIVE") {
         openLoginErrorDialog(
           "Account Locked",
           "This account is locked and cannot sign in to FinCore. Please contact the administrator.",
           "locked",
         );
+
         return;
       }
 
-      // Default fallback error
+      // Default Error
       const handledStatuses = [400, 401, 428];
 
       if (
@@ -283,36 +434,61 @@ export default function Login() {
         errResult?.userStatus !== "RESTRICTED" &&
         errResult?.passwordLoginStatus !== "INACTIVE"
       ) {
-        openLoginErrorDialog("Login Failed", message, "error");
+        openLoginErrorDialog(
+          "Login Failed",
+          message,
+          "error",
+        );
       }
     } finally {
       setLoading(false);
     }
   };
 
+  // --------------------------------------------------
+  // Enter Key Handling
+  // --------------------------------------------------
+
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !loading) {
       e.preventDefault();
-      handleLogin();
+      handleLogin(e);
     }
   };
+
+  // --------------------------------------------------
+  // Password Update Success
+  // --------------------------------------------------
 
   const handlePasswordUpdateSuccess = () => {
     setPage("HOME");
     setUserIdDisabled(false);
     setPassword("");
+    setShowPassword(false);
+    setPasswordError("");
   };
+
+  // --------------------------------------------------
+  // Back to Login From OTP
+  // --------------------------------------------------
 
   const enableEditingBackToHome = () => {
     setPage("HOME");
     setUserIdDisabled(false);
+
     setError("");
     setPasswordError("");
+
     setPassword("");
+    setShowPassword(false);
+
     setOtpData(null);
   };
 
-  // Shared token payload & redux session hydration (Updated for JWE parsing)
+  // --------------------------------------------------
+  // Direct Session Establishment
+  // --------------------------------------------------
+
   const handleDirectSessionEstablish = async (result) => {
     if (!result?.roleData?.root_menus?.length) {
       openLoginErrorDialog(
@@ -320,6 +496,7 @@ export default function Login() {
         "You don't have enough permissions to access this application.",
         "denied",
       );
+
       return;
     }
 
@@ -328,27 +505,39 @@ export default function Login() {
 
     if (!base64AesKey) {
       console.error("Missing Decryption Key in Headers!");
-      openLoginErrorDialog("Login Error", "Missing Decryption Key.", "error");
+
+      openLoginErrorDialog(
+        "Login Error",
+        "Missing Decryption Key.",
+        "error",
+      );
+
       return;
     }
 
     let user;
+
     try {
-      // Convert the Base64 AES Key into a Cryptographic Buffer
-      const secretKey = Uint8Array.from(atob(base64AesKey), (c) =>
-        c.charCodeAt(0),
+      const secretKey = Uint8Array.from(
+        atob(base64AesKey),
+        (c) => c.charCodeAt(0),
       );
 
-      // Decrypt the token in the browser's memory using jose
-      const { payload } = await jwtDecrypt(encryptedToken, secretKey);
+      const { payload } = await jwtDecrypt(
+        encryptedToken,
+        secretKey,
+      );
+
       user = payload;
     } catch (error) {
       console.error("Failed to decrypt the JWE token!", error);
+
       openLoginErrorDialog(
         "Login Error",
         "Failed to securely read user profile.",
         "error",
       );
+
       return;
     }
 
@@ -356,20 +545,30 @@ export default function Login() {
 
     dispatch(
       loginSuccess({
-        token: encryptedToken, // Storing raw encrypted token
+        token: encryptedToken,
         user,
         payloadEncryptionKey: base64AesKey,
       }),
     );
 
     dispatch(setTabId(tabId));
+
     dispatch(setMenus(result.roleData.root_menus));
-    dispatch(setSelectedMenuItem(result.roleData.root_menus[0]));
+
+    dispatch(
+      setSelectedMenuItem(result.roleData.root_menus[0]),
+    );
 
     const bc = new BroadcastChannel("auth");
+
     setTimeout(() => {
-      bc.postMessage({ type: "USER_LOGGED_IN", tabId, userId: user.userId });
-      bc.close(); // Memory cleanup
+      bc.postMessage({
+        type: "USER_LOGGED_IN",
+        tabId,
+        userId: user.userId,
+      });
+
+      bc.close();
     }, 1000);
   };
 
@@ -377,7 +576,6 @@ export default function Login() {
 
   return (
     <Root sx={{ justifyContent: "space-between", padding: 0 }}>
-      {/* ... Existing Layout Containers ... */}
       <Box
         sx={{
           flexGrow: 1,
@@ -392,64 +590,123 @@ export default function Login() {
           <Content
             sx={{
               display: "flex",
-              flexDirection: { xs: "column", md: "row" },
+              flexDirection: {
+                xs: "column",
+                md: "row",
+              },
               gap: { xs: 5, md: 4 },
             }}
           >
+            {/* LEFT SECTION */}
             <LeftCol>
               <LogoWrap>
                 <Box
                   component="img"
                   src={LogoImg}
                   alt="Logo Icon"
-                  sx={{ width: { xs: 100, sm: 130, md: 150 }, height: "auto" }}
+                  sx={{
+                    width: {
+                      xs: 100,
+                      sm: 130,
+                      md: 150,
+                    },
+                    height: "auto",
+                  }}
                 />
-                <Box sx={{ textAlign: { xs: "center", md: "left" } }}>
+
+                <Box
+                  sx={{
+                    textAlign: {
+                      xs: "center",
+                      md: "left",
+                    },
+                  }}
+                >
                   <Box
                     component="img"
                     src={fTitle}
                     alt="FinCore"
                     sx={{
-                      height: { xs: 28, md: 35 },
+                      height: {
+                        xs: 28,
+                        md: 35,
+                      },
                       width: "auto",
-                      mx: { xs: "auto", md: 0 },
-                      mt: { xs: 2, md: 5 },
+                      mx: {
+                        xs: "auto",
+                        md: 0,
+                      },
+                      mt: {
+                        xs: 2,
+                        md: 5,
+                      },
                       mb: 1,
                     }}
                   />
-                  <BrandSub>{content?.brand?.subtitle}</BrandSub>
+
+                  <BrandSub>
+                    {content?.brand?.subtitle}
+                  </BrandSub>
                 </Box>
               </LogoWrap>
 
               <Box
                 sx={{
-                  display: { xs: "none", md: "block" },
+                  display: {
+                    xs: "none",
+                    md: "block",
+                  },
                   mt: 2,
                   mb: 1,
-                  textAlign: { xs: "center", md: "left" },
+                  textAlign: {
+                    xs: "center",
+                    md: "left",
+                  },
                 }}
               >
                 <BigHeading>
-                  {(content?.hero?.welcomeTitle || "").split(" - ")[0]}
+                  {(content?.hero?.welcomeTitle || "")
+                    .split(" - ")[0]}
                 </BigHeading>
+
                 {content?.hero?.welcomeTitle?.includes(" - ") && (
                   <SubHeadingText>
-                    {content?.hero?.welcomeTitle.split(" - ")[1]}
+                    {
+                      content?.hero?.welcomeTitle
+                        .split(" - ")[1]
+                    }
                   </SubHeadingText>
                 )}
               </Box>
 
               <SubText
                 sx={{
-                  display: { xs: "none", md: "block" },
-                  textAlign: { xs: "center", md: "left" },
+                  display: {
+                    xs: "none",
+                    md: "block",
+                  },
+                  textAlign: {
+                    xs: "center",
+                    md: "left",
+                  },
                 }}
               >
                 {content?.hero?.subText}
               </SubText>
 
-              <Box sx={{ display: { xs: "none", md: "block" }, mt: 3 }}>
-                <BigHeading>{content?.legal?.title}</BigHeading>
+              <Box
+                sx={{
+                  display: {
+                    xs: "none",
+                    md: "block",
+                  },
+                  mt: 3,
+                }}
+              >
+                <BigHeading>
+                  {content?.legal?.title}
+                </BigHeading>
+
                 <FeatureList sx={{ mt: 2 }}>
                   {content?.legal?.items.map((item, idx) => (
                     <FeatureItem key={idx}>
@@ -460,6 +717,7 @@ export default function Login() {
               </Box>
             </LeftCol>
 
+            {/* RIGHT SECTION */}
             <RightCol
               sx={{
                 display: "flex",
@@ -475,136 +733,214 @@ export default function Login() {
                     : content?.form?.signIn}
                 </FormTitle>
 
+                {/* LOGIN PAGE */}
                 {page === "HOME" && (
-                  <form onSubmit={handleLogin}>
-                    <StyledTextField
-                      fullWidth
-                      required
-                      inputRef={userIdInputRef}
-                      label="User ID"
-                      placeholder={content?.form?.userIdPlaceholder}
-                      margin="dense"
-                      value={userId}
-                      onChange={(e) => handleUserIdChange(e.target.value)}
-                      onPaste={handleUserIdPaste}
-                      onKeyDown={handleKeyDown}
-                      error={Boolean(error)}
-                      helperText={error || " "}
-                      disabled={userIdDisabled || loading}
-                      autoComplete="username"
-                      InputProps={{
-                        startAdornment: (
-                          <InputAdornment position="start">
-                            <PersonIcon />
-                          </InputAdornment>
-                        ),
-                      }}
-                    />
+                  <form
+                    onSubmit={handleLogin}
+                    noValidate
+                  >
+                    {/* USER ID */}
+                    <Tooltip
+                      title={!userId ? "Enter Username" : ""}
+                      placement="top"
+                      arrow
+                      disableHoverListener={Boolean(userId)}
+                    >
+                      <StyledTextField
+                        fullWidth
+                        inputRef={userIdInputRef}
+                        label="User ID"
+                        placeholder={
+                          content?.form?.userIdPlaceholder
+                        }
+                        margin="dense"
+                        value={userId}
+                        onChange={(e) =>
+                          handleUserIdChange(e.target.value)
+                        }
+                        onPaste={handleUserIdPaste}
+                        onKeyDown={handleKeyDown}
+                        error={Boolean(error)}
+                        helperText={error || " "}
+                        disabled={userIdDisabled || loading}
+                        autoComplete="username"
+                        InputProps={{
+                          startAdornment: (
+                            <InputAdornment position="start">
+                              <PersonIcon />
+                            </InputAdornment>
+                          ),
+                        }}
+                      />
+                    </Tooltip>
 
-                    <StyledTextField
-                      fullWidth
-                      required
-                      inputRef={passwordInputRef}
-                      label="Password"
-                      placeholder="Enter your Password"
-                      type={showPassword ? "text" : "password"}
-                      margin="dense"
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        if (passwordError) setPasswordError("");
-                      }}
-                      onKeyDown={handleKeyDown}
-                      error={Boolean(passwordError)}
-                      helperText={passwordError || " "}
-                      disabled={loading}
-                      autoComplete="current-password"
-                      InputProps={{
-                        startAdornment: (
-                          <InputAdornment position="start">
-                            <LockIcon />
-                          </InputAdornment>
-                        ),
-                        endAdornment: password.trim() && (
-                          <InputAdornment position="end">
-                            <IconButton
-                              onClick={() => setShowPassword(!showPassword)}
-                              edge="end"
-                              disabled={loading}
-                              type="button"
-                              aria-label={
-                                showPassword ? "Hide password" : "Show password"
-                              }
-                            >
-                              {showPassword ? (
-                                <Visibility />
-                              ) : (
-                                <VisibilityOff />
-                              )}
-                            </IconButton>
-                          </InputAdornment>
-                        ),
-                      }}
-                    />
-
-                    <PrimaryButton
-                      type="submit"
-                      variant="contained"
-                      disabled={
-                        loading || !userId || password.trim().length < 8
+                    {/* PASSWORD */}
+                    <Tooltip
+                      title={getPasswordTooltip()}
+                      placement="top"
+                      arrow
+                      disableHoverListener={
+                        password.length >= MIN_PASSWORD_LENGTH
                       }
                     >
-                      {loading
-                        ? content?.form?.checking || "Verifying..."
-                        : content?.form?.signInButton}
-                    </PrimaryButton>
+                      <StyledTextField
+                        fullWidth
+                        inputRef={passwordInputRef}
+                        label="Password"
+                        placeholder="Enter your Password"
+                        type={
+                          showPassword ? "text" : "password"
+                        }
+                        margin="dense"
+                        value={password}
+                        onChange={handlePasswordChange}
+                        onKeyDown={handleKeyDown}
+                        onCopy={preventPasswordClipboard}
+                        onCut={preventPasswordClipboard}
+                        onPaste={preventPasswordClipboard}
+                        onContextMenu={preventPasswordClipboard}
+                        error={Boolean(passwordError)}
+                        helperText={passwordError || " "}
+                        disabled={loading}
+                        autoComplete="current-password"
+                        InputProps={{
+                          startAdornment: (
+                            <InputAdornment position="start">
+                              <LockIcon />
+                            </InputAdornment>
+                          ),
+
+                          endAdornment: password && (
+                            <InputAdornment position="end">
+                              <IconButton
+                                onClick={() =>
+                                  setShowPassword((prev) => !prev)
+                                }
+                                edge="end"
+                                disabled={loading}
+                                type="button"
+                                aria-label={
+                                  showPassword
+                                    ? "Hide password"
+                                    : "Show password"
+                                }
+                              >
+                                {showPassword ? (
+                                  <Visibility />
+                                ) : (
+                                  <VisibilityOff />
+                                )}
+                              </IconButton>
+                            </InputAdornment>
+                          ),
+                        }}
+                      />
+                    </Tooltip>
+
+                    {/* SIGN IN BUTTON */}
+                    <Tooltip
+                      title={
+                        !userId
+                          ? "Enter Username"
+                          : !password
+                            ? "Enter Password"
+                            : password.length < MIN_PASSWORD_LENGTH
+                              ? `Please enter minimum ${MIN_PASSWORD_LENGTH} characters`
+                              : ""
+                      }
+                      placement="top"
+                      arrow
+                      disableHoverListener={
+                        Boolean(userId) &&
+                        password.length >= MIN_PASSWORD_LENGTH
+                      }
+                    >
+                      <Box sx={{ width: "100%" }}>
+                        <PrimaryButton
+                          type="submit"
+                          variant="contained"
+                          fullWidth
+                          disabled={
+                            loading ||
+                            !userId ||
+                            password.length < MIN_PASSWORD_LENGTH
+                          }
+                        >
+                          {loading
+                            ? content?.form?.checking ||
+                              "Verifying..."
+                            : content?.form?.signInButton}
+                        </PrimaryButton>
+                      </Box>
+                    </Tooltip>
                   </form>
                 )}
 
+                {/* OTP PAGE */}
                 {page === "OTP" && (
                   <LoginWithOTP
                     userId={userId}
                     otpData={otpData}
                     openLoginErrorDialog={openLoginErrorDialog}
                     onBackToHome={enableEditingBackToHome}
-                    onSessionEstablished={handleDirectSessionEstablish}
+                    onSessionEstablished={
+                      handleDirectSessionEstablish
+                    }
                   />
                 )}
 
+                {/* UPDATE PASSWORD PAGE */}
                 {page === "UPDATE" && (
                   <UpdatePassword
                     userId={userId}
                     publicKey={publicKey}
                     openLoginErrorDialog={openLoginErrorDialog}
-                    onUpdateSuccess={handlePasswordUpdateSuccess}
+                    onUpdateSuccess={
+                      handlePasswordUpdateSuccess
+                    }
                   />
                 )}
               </GlassCard>
 
-              {/* Mobile Legal Box */}
+              {/* MOBILE LEGAL SECTION */}
               <Box
                 sx={{
-                  display: { xs: "block", md: "none" },
+                  display: {
+                    xs: "block",
+                    md: "none",
+                  },
                   mt: 5,
                   width: "100%",
                 }}
               >
                 <BigHeading
                   sx={{
-                    fontSize: { xs: "1.2rem", md: "1.5rem" },
+                    fontSize: {
+                      xs: "1.2rem",
+                      md: "1.5rem",
+                    },
                     textAlign: "center",
                     mb: 2,
                   }}
                 >
                   {content?.legal?.title}
                 </BigHeading>
+
                 <FeatureList>
                   {content?.legal?.items.map((item, idx) => (
                     <FeatureItem
                       key={idx}
-                      sx={{ fontSize: { xs: "0.875rem", sm: "1rem" } }}
+                      sx={{
+                        fontSize: {
+                          xs: "0.875rem",
+                          sm: "1rem",
+                        },
+                      }}
                     >
-                      <Bullet /> <span style={{ flex: 1 }}>{item}</span>
+                      <Bullet />
+                      <span style={{ flex: 1 }}>
+                        {item}
+                      </span>
                     </FeatureItem>
                   ))}
                 </FeatureList>
@@ -614,11 +950,12 @@ export default function Login() {
         </ContainerInner>
       </Box>
 
+      {/* COPYRIGHT */}
       <Box sx={{ width: "100%", zIndex: 2 }}>
         <Copyright />
       </Box>
 
-      {/* Passed type dynamically here */}
+      {/* LOGIN ERROR DIALOG */}
       <LoginErrorDialog
         showErrorDialog={showDialog}
         title={dialogConfig.heading}
@@ -631,15 +968,29 @@ export default function Login() {
 }
 
 
+
+
 import React, { useState, useEffect } from "react";
 import LockIcon from "@mui/icons-material/Lock";
 import VisibilityOff from "@mui/icons-material/VisibilityOff";
 import Visibility from "@mui/icons-material/Visibility";
-import { Box, Typography, IconButton, InputAdornment } from "@mui/material";
+
+import {
+  Box,
+  Typography,
+  IconButton,
+  InputAdornment,
+} from "@mui/material";
+
+import PersonIcon from "@mui/icons-material/Person";
+
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import CancelIcon from "@mui/icons-material/Cancel";
 import RadioButtonCheckedIcon from "@mui/icons-material/RadioButtonChecked";
+
 import axios from "axios";
+import JSEncrypt from "jsencrypt";
+
 import {
   StyledTextField,
   PrimaryButton,
@@ -647,8 +998,8 @@ import {
   RequirementRow,
   RequirementText,
 } from "./LoginStyles";
+
 import { resolveConfig } from "../../../config/EnvironmentConfig";
-import JSEncrypt from "jsencrypt";
 
 const UpdatePassword = ({
   userId,
@@ -660,14 +1011,18 @@ const UpdatePassword = ({
   const [password, setPassword] = useState("");
   const [content, setContent] = useState(null);
   const [changingInput, setChangingInput] = useState(false);
+
   const [requirementsMet, setRequirementsMet] = useState({
     length: false,
     uppercase: false,
     lowercase: false,
     number: false,
     specialChar: false,
-    // notPrevious: false,
   });
+
+  // --------------------------------------------------
+  // Load Login Content
+  // --------------------------------------------------
 
   useEffect(() => {
     const loadContent = async () => {
@@ -678,118 +1033,194 @@ const UpdatePassword = ({
         console.error("Failed to load content JSON:", err);
       }
     };
+
     loadContent();
   }, []);
-  const validatePassword = (password) => {
-    if (password !== "") {
-      const length = password.length >= 8 && password.length <= 16;
-      const uppercase = /[A-Z]/.test(password);
-      const lowercase = /[a-z]/.test(password);
-      const number = /[0-9]/.test(password);
-      const specialChar = /[^A-Za-z0-9]/.test(password);
-      // const notPrevious = !prev.includes(hashedPass);
-      setRequirementsMet({
-        length,
-        uppercase,
-        lowercase,
-        number,
-        specialChar,
-        //notPrevious,
-      });
-    }
+
+  // --------------------------------------------------
+  // Password Validation
+  // --------------------------------------------------
+
+  const validatePassword = (value) => {
+    const length =
+      value.length >= 8 && value.length <= 16;
+
+    const uppercase = /[A-Z]/.test(value);
+    const lowercase = /[a-z]/.test(value);
+    const number = /[0-9]/.test(value);
+    const specialChar = /[^A-Za-z0-9]/.test(value);
+
+    setRequirementsMet({
+      length,
+      uppercase,
+      lowercase,
+      number,
+      specialChar,
+    });
   };
-  const RequirementItem = ({ valid, typing, children }) => (
+
+  // --------------------------------------------------
+  // Requirement Item
+  // --------------------------------------------------
+
+  const RequirementItem = ({
+    valid,
+    typing,
+    children,
+  }) => (
     <Box>
       <RequirementRow>
-        <IconButton size="small" disableRipple>
+        <IconButton
+          size="small"
+          disableRipple
+          tabIndex={-1}
+          disableFocusRipple
+        >
           {typing ? (
             valid ? (
-              <CheckCircleIcon color={"success"} />
+              <CheckCircleIcon color="success" />
             ) : (
-              <CancelIcon color={"error"} />
+              <CancelIcon color="error" />
             )
           ) : (
-            <RadioButtonCheckedIcon color="linear-gradient(to right,#0f172a,#1e3a8a,#1e293b)" />
+            <RadioButtonCheckedIcon />
           )}
         </IconButton>
+
         <RequirementText>
           <Typography>{children}</Typography>
         </RequirementText>
       </RequirementRow>
     </Box>
   );
-  const passwordValid = Object.values(requirementsMet).every(Boolean);
+
+  // --------------------------------------------------
+  // Password Requirements
+  // --------------------------------------------------
+
+  const passwordValid =
+    Object.values(requirementsMet).every(Boolean);
+
+  // --------------------------------------------------
+  // Handle Password Input
+  // --------------------------------------------------
+
   const handlePassword = (e) => {
-    let password = e.target.value;
-    setPassword(e.target.value);
-    if (password !== "") {
+    const value = e.target.value;
+
+    setPassword(value);
+
+    // Mask password whenever its value changes
+    setShowPassword(false);
+
+    if (value) {
       setChangingInput(true);
-      validatePassword(password);
+      validatePassword(value);
     } else {
       setChangingInput(false);
+
+      setRequirementsMet({
+        length: false,
+        uppercase: false,
+        lowercase: false,
+        number: false,
+        specialChar: false,
+      });
     }
   };
+
+  // --------------------------------------------------
+  // Update Password API
+  // --------------------------------------------------
+
   const updatePassword = async () => {
-    // 1. Fetching the Public Key from the backend
     if (!publicKey) {
-      throw new Error("Could not retrieve encryption key.");
+      openLoginErrorDialog(
+        "Update Failed",
+        "Could not retrieve encryption key.",
+        "error",
+      );
+
+      return;
     }
 
-    // 2. Encrypting the password
-    const encryptor = new JSEncrypt();
-    encryptor.setPublicKey(publicKey);
-    const encryptedPassword = encryptor.encrypt(password);
-
-    if (!encryptedPassword) {
-      throw new Error("Encryption failed.");
-    }
-
-    const payload = {
-      userId,
-      password: encryptedPassword,
-    };
     try {
+      // Encrypt password
+      const encryptor = new JSEncrypt();
+
+      encryptor.setPublicKey(publicKey);
+
+      const encryptedPassword =
+        encryptor.encrypt(password);
+
+      if (!encryptedPassword) {
+        throw new Error("Encryption failed.");
+      }
+
+      const payload = {
+        userId,
+        password: encryptedPassword,
+      };
+
       const response = await axios.post(
         `${resolveConfig("/LS") ?? ""}/auth/update-password`,
         payload,
       );
 
-      if (response?.data?.data) {
-        if (response.data?.data?.updateFlag === true) {
-          openLoginErrorDialog(
-            "Updated Successfully",
-            "Your password has been updated.Please try logging in now.",
-          );
-          setTimeout(() => {
-            onUpdateSuccess();
-          }, 1500);
-        }
+      if (response?.data?.data?.updateFlag === true) {
+        openLoginErrorDialog(
+          "Updated Successfully",
+          "Your password has been updated. Please try logging in now.",
+          "success",
+        );
+
+        setTimeout(() => {
+          onUpdateSuccess();
+        }, 1500);
       } else {
-        console.error("Failed to update password");
         openLoginErrorDialog(
           "Update Failed",
-          "Failed to update your password. Please try again later",
+          "Failed to update your password. Please try again later.",
+          "error",
         );
       }
     } catch (e) {
+      console.error("Password update error:", e);
+
       openLoginErrorDialog(
         "Update Failed",
-        "Failed to update your password. Please try again later",
+        "Failed to update your password. Please try again later.",
+        "error",
       );
     }
   };
-  const toggleShowPassword = () => setShowPassword((s) => !s);
+
+  // --------------------------------------------------
+  // Toggle Password Visibility
+  // --------------------------------------------------
+
+  const toggleShowPassword = () => {
+    setShowPassword((prev) => !prev);
+  };
+
+  // --------------------------------------------------
+  // Render
+  // --------------------------------------------------
 
   return (
     <>
-      <FormTitle>{content?.form?.updatePassword?.title}</FormTitle>
+      <FormTitle>
+        {content?.form?.updatePassword?.title}
+      </FormTitle>
+
+      {/* USER ID */}
       <StyledTextField
         fullWidth
         label="User ID"
         placeholder={content?.form?.userIdPlaceholder}
         margin="dense"
         value={userId}
-        disabled={true}
+        disabled
         autoComplete="username"
         InputProps={{
           startAdornment: (
@@ -800,48 +1231,67 @@ const UpdatePassword = ({
         }}
       />
 
+      {/* NEW PASSWORD */}
       <StyledTextField
         fullWidth
-        label={content?.form?.updatePassword?.newPasswordLable}
+        label={
+          content?.form?.updatePassword?.newPasswordLable
+        }
         type={showPassword ? "text" : "password"}
-        placeholder={content?.form?.updatePassword?.newPasswordPlaceholder}
+        placeholder={
+          content?.form?.updatePassword?.newPasswordPlaceholder
+        }
         value={password}
         onChange={handlePassword}
         variant="outlined"
         margin="normal"
+        autoComplete="new-password"
         InputProps={{
           startAdornment: (
             <InputAdornment position="start">
               <LockIcon />
             </InputAdornment>
           ),
+
           endAdornment: (
             <InputAdornment position="end">
               <IconButton
-                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-label={
+                  showPassword
+                    ? "Hide password"
+                    : "Show password"
+                }
                 onClick={toggleShowPassword}
                 edge="end"
+                type="button"
               >
-                {showPassword ? <Visibility /> : <VisibilityOff />}
+                {showPassword ? (
+                  <Visibility />
+                ) : (
+                  <VisibilityOff />
+                )}
               </IconButton>
             </InputAdornment>
           ),
         }}
       />
+
+      {/* UPDATE BUTTON */}
       <PrimaryButton
         fullWidth
         variant="contained"
-        onClick={() => {
-          updatePassword();
-        }}
+        onClick={updatePassword}
         disabled={!passwordValid}
       >
         {content?.form?.updatePassword?.updateButton}
       </PrimaryButton>
 
+      {/* PASSWORD REQUIREMENTS */}
       <Box>
         <Box mt={2}>
-          {(content?.form?.updatePassword?.requirements || []).map((r) => (
+          {(
+            content?.form?.updatePassword?.requirements || []
+          ).map((r) => (
             <RequirementItem
               key={r?.key}
               valid={requirementsMet[r?.key]}
@@ -857,3 +1307,8 @@ const UpdatePassword = ({
 };
 
 export default UpdatePassword;
+
+
+
+
+
