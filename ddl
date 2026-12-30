@@ -3,10 +3,7 @@ import axios from "axios";
 import { jwtDecrypt } from "jose";
 import { resolveConfig } from "../config/EnvironmentConfig";
 import { tokenRefreshed, logoutSuccess } from "../store/slices/authSlice";
-import {
-  encryptPayload,
-  decryptPayload,
-} from "../utils/cryptoUtil";
+import { encryptPayload, decryptPayload } from "../utils/cryptoUtil";
 
 let store;
 
@@ -31,40 +28,43 @@ const authClient = axios.create({
 });
 
 // --------------------------------------------------
-// Helper: Parse error response (JSON / Blob / Buffer)
+// Helper: Parse JSON / Blob / ArrayBuffer responses
 // --------------------------------------------------
 
 const parseErrorResponse = async (data) => {
   if (!data) return {};
 
-  // Already JSON
-  if (typeof data === "object" && !(data instanceof Blob)) {
-    if (data instanceof ArrayBuffer) {
-      try {
-        return JSON.parse(new TextDecoder().decode(data));
-      } catch {
-        return {};
-      }
+  if (data instanceof Blob) {
+    try {
+      const text = await data.text();
+      return JSON.parse(text);
+    } catch {
+      return {};
     }
+  }
 
+  if (data instanceof ArrayBuffer) {
+    try {
+      const text = new TextDecoder("utf-8").decode(data);
+      return JSON.parse(text);
+    } catch {
+      return {};
+    }
+  }
+
+  if (typeof data === "string") {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return {};
+    }
+  }
+
+  if (typeof data === "object") {
     return data;
   }
 
-  try {
-    let text;
-
-    if (data instanceof Blob) {
-      text = await data.text();
-    } else if (typeof data === "string") {
-      text = data;
-    } else {
-      return {};
-    }
-
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
+  return {};
 };
 
 // --------------------------------------------------
@@ -153,8 +153,7 @@ const processQueue = (error, token = null) => {
 
 api.interceptors.response.use(
   async (response) => {
-    // Blob / ArrayBuffer downloads should not enter
-    // the encrypted JSON response handling.
+    // Do not decrypt binary download responses.
     if (
       response.config.responseType === "blob" ||
       response.config.responseType === "arraybuffer"
@@ -195,9 +194,7 @@ api.interceptors.response.use(
     }
 
     // --------------------------------------------------
-    // IMPORTANT:
-    // Convert Blob / ArrayBuffer error responses into JSON
-    // BEFORE checking TOKEN_EXPIRED.
+    // Parse binary error responses before reading errorCode.
     // --------------------------------------------------
 
     if (error.response?.data) {
@@ -213,7 +210,7 @@ api.interceptors.response.use(
       error.response?.data?.code;
 
     // --------------------------------------------------
-    // SCENARIO 1: Concurrent Login / Invalid Session
+    // SCENARIO 1: Concurrent Login / Session Invalidated
     // --------------------------------------------------
 
     if (
@@ -245,8 +242,10 @@ api.interceptors.response.use(
       errorCode === "TOKEN_EXPIRED" &&
       !originalRequest._retry
     ) {
-      // If another request is already refreshing the token,
-      // wait until it finishes.
+      // Mark before queueing to prevent repeated retries.
+      originalRequest._retry = true;
+
+      // Wait if another request is already refreshing.
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({
@@ -256,19 +255,14 @@ api.interceptors.response.use(
 
               resolve(api(originalRequest));
             },
-
             reject,
           });
         });
       }
 
-      originalRequest._retry = true;
       isRefreshing = true;
 
       try {
-        // Refresh token using separate Axios instance.
-        // This avoids interceptor recursion.
-
         const response = await authClient.post(
           `${resolveConfig("/LS") || ""}/auth/refresh-token`,
           {},
@@ -279,6 +273,7 @@ api.interceptors.response.use(
           payloadEncryptionKey: newPayloadKey,
         } = response?.data?.data || {};
 
+        // Check response headers for the new encryption key.
         if (!newPayloadKey) {
           newPayloadKey =
             response.headers["x-payload-key"];
@@ -290,6 +285,7 @@ api.interceptors.response.use(
           );
         }
 
+        // Use existing encryption key if backend does not rotate it.
         const activeKey =
           newPayloadKey ||
           store?.getState()?.auth?.payloadEncryptionKey;
@@ -300,7 +296,7 @@ api.interceptors.response.use(
           );
         }
 
-        // Decrypt refreshed JWE token.
+        // Decrypt the new JWE access token.
         const secretKey = Uint8Array.from(
           atob(activeKey),
           (c) => c.charCodeAt(0),
@@ -311,7 +307,7 @@ api.interceptors.response.use(
           secretKey,
         );
 
-        // Update Redux.
+        // Update Redux with refreshed authentication data.
         store.dispatch(
           tokenRefreshed({
             token: accessToken,
@@ -320,20 +316,21 @@ api.interceptors.response.use(
           }),
         );
 
-        // Update default Authorization.
+        // Update default authorization header.
         api.defaults.headers.common.Authorization =
           `Bearer ${accessToken}`;
 
-        // Release all queued requests.
+        // Resolve all queued requests.
         processQueue(null, accessToken);
 
-        // Retry original request with refreshed token.
+        // Retry the original request.
         originalRequest.headers.Authorization =
           `Bearer ${accessToken}`;
 
         return api(originalRequest);
 
       } catch (refreshError) {
+        // Reject all queued requests.
         processQueue(refreshError, null);
 
         store?.dispatch(logoutSuccess());
@@ -404,46 +401,330 @@ api.interceptors.response.use(
 export default api;
 
 
-const response = await callApi(
-  "/RS/reports/download",
-  payload,
-  "POST",
-  "blob",
-  "application/json",
-  {
-    onDownloadProgress: (event) => {
-      setIsDownloading(true);
 
-      if (event && typeof event.loaded === "number") {
-        setDownloadedBytes(event.loaded);
+
+
+
+
+import {
+  useState,
+  useCallback,
+  useRef,
+  useEffect,
+} from "react";
+
+import { useSelector } from "react-redux";
+import { useLocation } from "react-router-dom";
+
+import api from "../config/axiosConfig";
+import { resolveConfig } from "../config/EnvironmentConfig";
+import { convertToKebabCase } from "../utils/CommonUtilities";
+
+const useApi = () => {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const activeRequests = useRef(new Set());
+  const latestController = useRef(null);
+
+  const location = useLocation();
+
+  const menus = useSelector((state) => state.menus.menus);
+
+  const selectedMenuItem = useSelector(
+    (state) => state.menus.selectedMenuItem,
+  );
+
+  // --------------------------------------------------
+  // Find Menu Item
+  // --------------------------------------------------
+
+  const findMenuItem = useCallback((items, route) => {
+    if (!items?.length) return null;
+
+    for (const item of items) {
+      if (item.route === route) return item;
+
+      if (item.children?.length) {
+        if (route.includes("/choose-option/")) {
+          const param = route.split("/choose-option/")[1];
+
+          if (param === convertToKebabCase(item.title)) {
+            return item;
+          }
+        }
+
+        const found = findMenuItem(item.children, route);
+
+        if (found) return found;
+      }
+    }
+
+    return null;
+  }, []);
+
+  // --------------------------------------------------
+  // Request Type
+  // --------------------------------------------------
+
+  const xRequestType = (() => {
+    const currentMenu = findMenuItem(
+      menus,
+      location.pathname,
+    );
+
+    return (
+      currentMenu?.requestType ||
+      selectedMenuItem?.requestType ||
+      "*"
+    );
+  })();
+
+  // --------------------------------------------------
+  // Cancel All Requests
+  // --------------------------------------------------
+
+  const cancelAllRequests = useCallback(() => {
+    activeRequests.current.forEach((controller) => {
+      controller.abort();
+    });
+
+    activeRequests.current.clear();
+    latestController.current = null;
+  }, []);
+
+  // --------------------------------------------------
+  // Cancel Latest Request
+  // --------------------------------------------------
+
+  const cancelApi = useCallback(() => {
+    if (latestController.current) {
+      latestController.current.abort();
+
+      activeRequests.current.delete(
+        latestController.current,
+      );
+
+      latestController.current = null;
+    }
+  }, []);
+
+  // --------------------------------------------------
+  // Cleanup on Unmount
+  // --------------------------------------------------
+
+  useEffect(() => {
+    return () => cancelAllRequests();
+  }, [cancelAllRequests]);
+
+  // --------------------------------------------------
+  // API Call
+  // --------------------------------------------------
+
+  const callApi = useCallback(
+    async (
+      url,
+      payload = null,
+      method = "GET",
+      responseType = "json",
+      contentType = "application/json",
+      extraConfig = {},
+      returnDataOnly = true,
+    ) => {
+      setLoading(true);
+      setError(null);
+
+      const parts = url.split("/");
+
+      const service = parts[1];
+
+      const resolved = resolveConfig(`/${service}`);
+
+      parts[1] = resolved;
+
+      const finalUrl = parts.slice(1).join("/");
+
+      const controller = new AbortController();
+
+      activeRequests.current.add(controller);
+
+      latestController.current = controller;
+
+      try {
+        const config = {
+          method,
+
+          url: finalUrl,
+
+          data:
+            method.toUpperCase() !== "GET"
+              ? payload
+              : undefined,
+
+          params:
+            method.toUpperCase() === "GET"
+              ? payload
+              : undefined,
+
+          responseType,
+
+          signal: controller.signal,
+
+          headers: {
+            "Content-Type": contentType,
+            "X-Request-Type": xRequestType,
+            ...(extraConfig.headers || {}),
+          },
+
+          ...extraConfig,
+        };
+
+        // --------------------------------------------------
+        // Axios automatically handles token refresh.
+        // This also applies to Blob / ArrayBuffer downloads.
+        // --------------------------------------------------
+
+        const response = await api(config);
+
+        setData(response.data);
+
+        return returnDataOnly || responseType === "json"
+          ? response.data
+          : response;
+
+      } catch (err) {
+        // --------------------------------------------------
+        // Handle Cancelled Requests
+        // --------------------------------------------------
+
+        const isCancelled =
+          controller.signal.aborted ||
+          err?.code === "ERR_CANCELED" ||
+          err?.name === "CanceledError" ||
+          err?.name === "AbortError";
+
+        if (isCancelled) {
+          return;
+        }
+
+        setError(err);
+
+        // --------------------------------------------------
+        // Handle Rate Limiting
+        // --------------------------------------------------
+
+        if (err?.response?.status === 429) {
+          const retryTime =
+            err.response.headers?.["retry-after"] ||
+            err.response.headers?.["x-retry-time"];
+
+          const msg =
+            retryTime && !isNaN(Number(retryTime))
+              ? `Too many requests. Please retry after ${retryTime} seconds.`
+              : "Too many requests. Please try again after sometime.";
+
+          console.error(msg);
+
+          throw err?.response?.data || err?.response;
+        }
+
+        // --------------------------------------------------
+        // Handle Binary Error Responses
+        // --------------------------------------------------
+
+        if (
+          responseType === "arraybuffer" &&
+          err?.response?.data instanceof ArrayBuffer
+        ) {
+          try {
+            const decoder = new TextDecoder("utf-8");
+
+            const jsonString = decoder.decode(
+              err.response.data,
+            );
+
+            const jsonObject = JSON.parse(jsonString);
+
+            throw jsonObject;
+
+          } catch (parseError) {
+            if (parseError instanceof SyntaxError) {
+              throw {
+                message:
+                  "Something went wrong, kindly try again.",
+              };
+            }
+
+            throw parseError;
+          }
+        }
+
+        if (
+          responseType === "blob" &&
+          err?.response?.data instanceof Blob
+        ) {
+          try {
+            const jsonString =
+              await err.response.data.text();
+
+            const jsonObject = JSON.parse(jsonString);
+
+            throw jsonObject;
+
+          } catch (parseError) {
+            if (parseError instanceof SyntaxError) {
+              throw {
+                message:
+                  "Something went wrong, kindly try again.",
+              };
+            }
+
+            throw parseError;
+          }
+        }
+
+        // --------------------------------------------------
+        // Handle HTTP Errors
+        // --------------------------------------------------
+
+        if (err?.response?.status !== 401) {
+          console.error(
+            err?.response?.data?.message ||
+              err?.response?.data?.error ||
+              "An error occurred",
+          );
+        }
+
+        // Axios interceptor has already attempted token refresh.
+        // Pass the parsed backend error to the component.
+        throw (
+          err?.response?.data ||
+          err?.response ||
+          err
+        );
+
+      } finally {
+        activeRequests.current.delete(controller);
+
+        if (latestController.current === controller) {
+          latestController.current = null;
+        }
+
+        setLoading(false);
       }
     },
-  },
-  false,
-);
+    [xRequestType],
+  );
 
+  return {
+    data,
+    error,
+    loading,
+    callApi,
+    cancelAllRequests,
+    cancelApi,
+  };
+};
 
-
-// Handle Blob errors (fallback)
-if (err?.response?.data instanceof Blob) {
-  const errorData = await err.response.data.text();
-
-  try {
-    const errorJson = JSON.parse(errorData);
-    throw errorJson;
-  } catch (parseError) {
-    if (parseError instanceof SyntaxError) {
-      throw {
-        message: "Something went wrong, kindly try again.",
-      };
-    }
-    throw parseError;
-  }
-}
-
-// Handle parsed JSON errors
-if (err?.response?.data) {
-  throw err.response.data;
-}
-
-throw err;
+export default useApi;
