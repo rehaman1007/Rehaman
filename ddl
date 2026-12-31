@@ -1,31 +1,48 @@
+
 import { useCallback, useRef, useState } from "react";
 import useApi from "./useApi";
 import useCustomSnackbar from "../utils/useCustomSnackbar";
 import downloadFile from "../utils/DownloadUtils";
 
-const DEFAULT_ERROR = "Unable to download the Excel file. Please try again.";
+const DEFAULT_ERROR =
+  "Unable to download the Excel file. Please try again.";
 
-const getFileName = (headers, fallbackName) => {
-  const disposition =
-    headers?.["content-disposition"] || headers?.["Content-Disposition"];
+const getFileName = (headers) => {
+  const contentDisposition =
+    headers?.["content-disposition"] ||
+    headers?.["Content-Disposition"];
 
-  if (!disposition) {
-    return `${fallbackName}.xlsx`;
+  if (!contentDisposition) {
+    return "Master_Export.xlsx";
   }
 
-  const encodedMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  // Supports RFC 5987 encoded filenames.
+  const encodedMatch = contentDisposition.match(
+    /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i
+  );
 
   if (encodedMatch?.[1]) {
     try {
-      return decodeURIComponent(encodedMatch[1]);
+      return decodeURIComponent(
+        encodedMatch[1].trim().replace(/^["']|["']$/g, "")
+      );
     } catch {
-      // Fall through to regular filename.
+      // Continue with regular filename.
     }
   }
 
-  const normalMatch = disposition.match(/filename="?([^";]+)"?/i);
+  // Supports regular and quoted filenames.
+  const normalMatch = contentDisposition.match(
+    /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)/i
+  );
 
-  return normalMatch?.[1] || `${fallbackName}.xlsx`;
+  if (normalMatch) {
+    return (normalMatch[1] || normalMatch[2])
+      ?.trim()
+      .replace(/^["']|["']$/g, "");
+  }
+
+  return "Master_Export.xlsx";
 };
 
 const getErrorMessage = async (error) => {
@@ -37,7 +54,10 @@ const getErrorMessage = async (error) => {
       const parsed = JSON.parse(text);
 
       return (
-        parsed?.message || parsed?.error || parsed?.userMessage || DEFAULT_ERROR
+        parsed?.message ||
+        parsed?.error ||
+        parsed?.userMessage ||
+        DEFAULT_ERROR
       );
     } catch {
       return DEFAULT_ERROR;
@@ -48,7 +68,12 @@ const getErrorMessage = async (error) => {
     try {
       const parsed = JSON.parse(data);
 
-      return parsed?.message || parsed?.error || parsed?.userMessage || data;
+      return (
+        parsed?.message ||
+        parsed?.error ||
+        parsed?.userMessage ||
+        data
+      );
     } catch {
       return data || DEFAULT_ERROR;
     }
@@ -71,15 +96,13 @@ const useDataGridExport = () => {
   const exportingRef = useRef(false);
 
   const exportExcel = useCallback(
-    async ({ apiUrl, method = "GET" }) => {
+    async ({ apiUrl, method = "GET" } = {}) => {
       if (!apiUrl || exportingRef.current) {
         return;
       }
 
       exportingRef.current = true;
       setExporting(true);
-
-      let downloadUrl;
 
       try {
         const response = await callApi(
@@ -89,48 +112,37 @@ const useDataGridExport = () => {
           "blob",
           undefined,
           {},
-          false,
+          false
         );
 
-        const contentDisposition =
-          response.headers["content-disposition"] ||
-          response.headers["Content-Disposition"];
+        const fileName = getFileName(response?.headers);
 
-        let filename = "Master_Export.zip";
-        
+        const fileData = response?.data;
+
         if (
-          contentDisposition &&
-          contentDisposition.indexOf("attachment") !== -1
+          !fileData ||
+          (fileData instanceof Blob && fileData.size === 0) ||
+          (fileData instanceof ArrayBuffer && fileData.byteLength === 0)
         ) {
-          const filenameMatch = contentDisposition.match(/filename="(.+?)"/);
-          if (filenameMatch && filenameMatch.length > 1) {
-            filename = filenameMatch[1];
-          }
+          throw new Error("The backend returned an empty file.");
         }
 
-        const downloadResponse = response?.data || response;
-        if (downloadResponse && downloadResponse?.byteLength > 0) {
-          downloadFile(downloadResponse, "excel", fileName);
-          return;
-        }
+        // Use the backend-generated filename.
+        downloadFile(fileData, "excel", fileName);
 
-        snackbar(`File downloaded successfully ${fileName}.`, "success");
+        snackbar(
+          `${fileName} downloaded successfully.`,
+          "success"
+        );
       } catch (error) {
         const message = await getErrorMessage(error);
-
         snackbar(message, "error");
       } finally {
-        if (downloadUrl) {
-          window.setTimeout(() => {
-            window.URL.revokeObjectURL(downloadUrl);
-          }, 1000);
-        }
-
         exportingRef.current = false;
         setExporting(false);
       }
     },
-    [callApi, snackbar],
+    [callApi, snackbar]
   );
 
   return {
