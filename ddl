@@ -1,43 +1,75 @@
+import { useState } from "react";
+import { Box, Button, Tooltip, Typography } from "@mui/material";
+import { Toolbar, useGridApiContext } from "@mui/x-data-grid";
 
-import { Badge, Button, Tooltip } from "@mui/material";
-import { gridFilterModelSelector, useGridApiContext } from "@mui/x-data-grid";
-import FilterAltOutlinedIcon from "@mui/icons-material/FilterAltOutlined";
+import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
+
+import DataGridQuickSearch from "./DataGridQuickSearch";
+import DataGridFilterMenu from "./DataGridFilterMenu";
+import DataGridColumnMenu from "./DataGridColumnMenu";
+import DataGridDensityMenu from "./DataGridDensityMenu";
+import DataGridExportButton from "./DataGridExportButton";
+
+import useDataGridExport from "../../hooks/useDataGridExport";
 import toolbarStyles from "./DataGridToolbarStyles";
 
-const DataGridFilterMenu = () => {
+const CustomDataGridToolbar = ({ exportConfig }) => {
   const apiRef = useGridApiContext();
 
-  const filterModel = gridFilterModelSelector(apiRef);
+  const { exportExcel, exporting } = useDataGridExport();
 
-  const activeFilterCount =
-    (filterModel.items || []).filter(
-      (item) => item.field && item.operator
-    ).length + (filterModel.quickFilterValues || []).length;
+  const [resetKey, setResetKey] = useState(0);
 
-  const handleOpenFilters = () => {
-    apiRef.current.showFilterPanel();
+  const handleReset = () => {
+    // Clear column filters and quick search.
+    apiRef.current.setFilterModel({
+      items: [],
+      quickFilterValues: [],
+    });
+
+    // Restore all hideable columns.
+    apiRef.current.setColumnVisibilityModel({});
+
+    // Restore default density.
+    apiRef.current.setDensity("standard");
+
+    // Refresh quick search component.
+    setResetKey((previous) => previous + 1);
   };
 
   return (
-    <Tooltip title="Filter data">
-      <Button
-        onClick={handleOpenFilters}
-        sx={toolbarStyles.actionButton}
-        color="inherit"
-        startIcon={
-          <Badge
-            badgeContent={activeFilterCount}
-            color="primary"
-            invisible={!activeFilterCount}
-          >
-            <FilterAltOutlinedIcon fontSize="small" />
-          </Badge>
-        }
-      >
-        <span>Filters</span>
-      </Button>
-    </Tooltip>
+    <Toolbar sx={toolbarStyles.toolbar}>
+      <Box sx={toolbarStyles.topRow}>
+        <Box sx={toolbarStyles.searchContainer}>
+          <DataGridQuickSearch key={resetKey} />
+        </Box>
+
+        <Box sx={toolbarStyles.actions}>
+          <DataGridFilterMenu />
+
+          <DataGridColumnMenu />
+
+          <DataGridDensityMenu />
+
+          <Tooltip title="Reset grid preferences">
+            <Button
+              onClick={handleReset}
+              color="inherit"
+              sx={toolbarStyles.actionButton}
+              startIcon={<RestartAltOutlinedIcon fontSize="small" />}
+            >
+              Reset
+            </Button>
+          </Tooltip>
+
+          <DataGridExportButton
+            exporting={exporting}
+            onClick={() => exportExcel(exportConfig)}
+          />
+        </Box>
+      </Box>
+    </Toolbar>
   );
 };
 
-export default DataGridFilterMenu;
+export default CustomDataGridToolbar;
