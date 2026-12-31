@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Box, Button, Tooltip, Typography } from "@mui/material";
+
+import { useCallback, useEffect, useState } from "react";
+import { Box, Button, Tooltip } from "@mui/material";
 import { Toolbar, useGridApiContext } from "@mui/x-data-grid";
 
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
@@ -19,22 +20,61 @@ const CustomDataGridToolbar = ({ exportConfig }) => {
   const { exportExcel, exporting } = useDataGridExport();
 
   const [resetKey, setResetKey] = useState(0);
+  const [isModified, setIsModified] = useState(false);
+
+  const checkGridModified = useCallback(() => {
+    const filterModel = apiRef.current.state.filter.filterModel;
+    const columnVisibilityModel =
+      apiRef.current.state.columns.columnVisibilityModel;
+    const density = apiRef.current.state.density;
+
+    const hasFilters =
+      (filterModel.items || []).some(
+        (item) => item.field && item.operator && item.value !== undefined
+      ) || (filterModel.quickFilterValues || []).length > 0;
+
+    const hasHiddenColumns = Object.values(
+      columnVisibilityModel || {}
+    ).some((visible) => visible === false);
+
+    const hasModifiedDensity = density !== "standard";
+
+    setIsModified(
+      hasFilters || hasHiddenColumns || hasModifiedDensity
+    );
+  }, [apiRef]);
+
+  useEffect(() => {
+    const events = [
+      "filterModelChange",
+      "columnVisibilityModelChange",
+      "densityChange",
+    ];
+
+    const unsubscribers = events.map((event) =>
+      apiRef.current.subscribeEvent(event, checkGridModified)
+    );
+
+    checkGridModified();
+
+    return () => {
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+    };
+  }, [apiRef, checkGridModified]);
 
   const handleReset = () => {
-    // Clear column filters and quick search.
     apiRef.current.setFilterModel({
       items: [],
       quickFilterValues: [],
     });
 
-    // Restore all hideable columns.
     apiRef.current.setColumnVisibilityModel({});
 
-    // Restore default density.
     apiRef.current.setDensity("standard");
 
-    // Refresh quick search component.
     setResetKey((previous) => previous + 1);
+
+    setIsModified(false);
   };
 
   return (
@@ -51,16 +91,20 @@ const CustomDataGridToolbar = ({ exportConfig }) => {
 
           <DataGridDensityMenu />
 
-          <Tooltip title="Reset grid preferences">
-            <Button
-              onClick={handleReset}
-              color="inherit"
-              sx={toolbarStyles.actionButton}
-              startIcon={<RestartAltOutlinedIcon fontSize="small" />}
-            >
-              Reset
-            </Button>
-          </Tooltip>
+          {isModified && (
+            <Tooltip title="Reset grid preferences">
+              <Button
+                onClick={handleReset}
+                color="inherit"
+                sx={toolbarStyles.actionButton}
+                startIcon={
+                  <RestartAltOutlinedIcon fontSize="small" />
+                }
+              >
+                Reset
+              </Button>
+            </Tooltip>
+          )}
 
           <DataGridExportButton
             exporting={exporting}
