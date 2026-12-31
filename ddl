@@ -1,83 +1,7 @@
-import { useState } from "react";
-import { Box, Button, Tooltip, Typography } from "@mui/material";
-import { Toolbar, useGridApiContext } from "@mui/x-data-grid";
-
-import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
-
-import DataGridQuickSearch from "./DataGridQuickSearch";
-import DataGridFilterMenu from "./DataGridFilterMenu";
-import DataGridColumnMenu from "./DataGridColumnMenu";
-import DataGridDensityMenu from "./DataGridDensityMenu";
-import DataGridExportButton from "./DataGridExportButton";
-
-import useDataGridExport from "../../hooks/useDataGridExport";
-import toolbarStyles from "./DataGridToolbarStyles";
-
-const CustomDataGridToolbar = ({ exportConfig }) => {
-  const apiRef = useGridApiContext();
-
-  const { exportExcel, exporting } = useDataGridExport();
-
-  const [resetKey, setResetKey] = useState(0);
-
-  const handleReset = () => {
-    // Clear column filters and quick search.
-    apiRef.current.setFilterModel({
-      items: [],
-      quickFilterValues: [],
-    });
-
-    // Restore all hideable columns.
-    apiRef.current.setColumnVisibilityModel({});
-
-    // Restore default density.
-    apiRef.current.setDensity("standard");
-
-    // Refresh quick search component.
-    setResetKey((previous) => previous + 1);
-  };
-
-  return (
-    <Toolbar sx={toolbarStyles.toolbar}>
-      <Box sx={toolbarStyles.topRow}>
-        <Box sx={toolbarStyles.searchContainer}>
-          <DataGridQuickSearch key={resetKey} />
-        </Box>
-
-        <Box sx={toolbarStyles.actions}>
-          <DataGridFilterMenu />
-
-          <DataGridColumnMenu />
-
-          <DataGridDensityMenu />
-
-          <Tooltip title="Reset grid preferences">
-            <Button
-              onClick={handleReset}
-              color="inherit"
-              sx={toolbarStyles.actionButton}
-              startIcon={<RestartAltOutlinedIcon fontSize="small" />}
-            >
-              Reset
-            </Button>
-          </Tooltip>
-
-          <DataGridExportButton
-            exporting={exporting}
-            onClick={() => exportExcel(exportConfig)}
-          />
-        </Box>
-      </Box>
-    </Toolbar>
-  );
-};
-
-export default CustomDataGridToolbar;
-
-
 import { useCallback, useRef, useState } from "react";
 import useApi from "./useApi";
 import useCustomSnackbar from "../utils/useCustomSnackbar";
+import downloadFile from "../utils/DownloadUtils";
 
 const DEFAULT_ERROR = "Unable to download the Excel file. Please try again.";
 
@@ -147,7 +71,7 @@ const useDataGridExport = () => {
   const exportingRef = useRef(false);
 
   const exportExcel = useCallback(
-    async ({ apiUrl, fileName = "Master_Export", method = "GET" }) => {
+    async ({ apiUrl, method = "GET" }) => {
       if (!apiUrl || exportingRef.current) {
         return;
       }
@@ -168,26 +92,29 @@ const useDataGridExport = () => {
           false,
         );
 
-        const blob = response?.data;
+        const contentDisposition =
+          response.headers["content-disposition"] ||
+          response.headers["Content-Disposition"];
 
-        if (!(blob instanceof Blob) || blob.size === 0) {
-          throw new Error(
-            "No Excel data is available for the selected request.",
-          );
+        let filename = "Master_Export.zip";
+        
+        if (
+          contentDisposition &&
+          contentDisposition.indexOf("attachment") !== -1
+        ) {
+          const filenameMatch = contentDisposition.match(/filename="(.+?)"/);
+          if (filenameMatch && filenameMatch.length > 1) {
+            filename = filenameMatch[1];
+          }
         }
 
-        downloadUrl = window.URL.createObjectURL(blob);
+        const downloadResponse = response?.data || response;
+        if (downloadResponse && downloadResponse?.byteLength > 0) {
+          downloadFile(downloadResponse, "excel", fileName);
+          return;
+        }
 
-        const link = document.createElement("a");
-
-        link.href = downloadUrl;
-        link.download = getFileName(response?.headers, fileName);
-
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-
-        snackbar("Excel file downloaded successfully.", "success");
+        snackbar(`File downloaded successfully ${fileName}.`, "success");
       } catch (error) {
         const message = await getErrorMessage(error);
 
